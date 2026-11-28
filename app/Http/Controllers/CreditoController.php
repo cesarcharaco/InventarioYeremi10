@@ -32,31 +32,38 @@ class CreditoController extends Controller
    public function index(Request $request)
    {
        Gate::authorize('ver-creditos');
-       $user = auth()->user();
+       $user    = auth()->user();
+       $esAdmin = $user->esAdmin();
 
-       // Locales permitidos
-       $misLocales = $user->esAdmin()
-           ? Local::where('tipo', 'LOCAL')->pluck('id')->toArray()
-           : DB::table('users_has_local')->where('id_user', $user->id)->pluck('id_local')->toArray();
+       $misLocales = $esAdmin
+           ? Local::pluck('id')->map(fn($i) => (int) $i)->toArray()
+           : array_map('intval', $user->idsLocalesActivos());
 
-       // Local seleccionado: debe estar dentro de los permitidos
        $idLocal = $request->input('local');
-       $localesFiltro = ($idLocal && in_array((int)$idLocal, $misLocales))
-           ? [(int)$idLocal]
-           : $misLocales;
+       $idLocal = ($idLocal && in_array((int) $idLocal, $misLocales, true)) ? (int) $idLocal : null;
 
-       // Acceso por local (sin orWhereNull)
+       if ($idLocal) {
+           $localesFiltro = [$idLocal];
+       } else {
+           $localesFiltro = $esAdmin ? null : $misLocales;   // null = admin sin filtro
+       }
+
+       // Alcance por local: cualquier estado (incluye historial)
        $filtroLocal = function ($q) use ($localesFiltro) {
+           if ($localesFiltro === null) {
+               return;
+           }
            $q->whereHas('venta', fn($v) => $v->whereIn('id_local', $localesFiltro));
        };
 
-       // Solo deudas activas en esos locales
+       // Solo deuda o anticipo vigente
        $filtroActivos = function ($q) use ($filtroLocal) {
            $filtroLocal($q);
            $q->whereIn('estado', ['pendiente', 'anticipo']);
        };
 
-       $query = Cliente::whereHas('creditos', $filtroActivos)
+       // Clientes con CUALQUIER crédito en el alcance; deuda y favor solo de los activos
+       $query = Cliente::whereHas('creditos', $filtroLocal)
            ->with(['creditos' => $filtroActivos])
            ->withSum(['creditos as saldo_total_pendiente' => function ($q) use ($filtroLocal) {
                $filtroLocal($q);
@@ -65,7 +72,9 @@ class CreditoController extends Controller
            ->withSum(['creditos as saldo_total_favor' => function ($q) use ($filtroLocal) {
                $filtroLocal($q);
                $q->where('estado', 'anticipo')->where('saldo_pendiente', '<', 0);
-           }], 'saldo_pendiente');
+           }], 'saldo_pendiente')
+           ->orderByDesc('saldo_total_pendiente')
+           ->orderBy('nombre');
 
        if ($request->filled('buscar')) {
            $buscar = $request->buscar;
@@ -77,15 +86,17 @@ class CreditoController extends Controller
 
        $clientes = $query->get();
 
-       // Clientes sin créditos activos en esos locales (para el modal)
+       // Modal: sin cambios (clientes sin crédito activo en el alcance)
        $todosLosClientes = Cliente::whereDoesntHave('creditos', $filtroActivos)
-           ->orderBy('nombre')->get();
-           //dd($todosLosClientes);
-       $locales = Local::whereIn('id', $misLocales)->get();
-      
+           ->orderBy('nombre')
+           ->get();
+
+       $locales = $esAdmin
+           ? Local::where('tipo', 'LOCAL')->get()
+           : Local::whereIn('id', $misLocales)->get();
+
        return view('creditos.index', compact('clientes', 'todosLosClientes', 'locales', 'idLocal'));
    }
-
     public function show($id)
     {
         // 1. Buscamos al cliente y cargamos sus créditos con sus detalles de abono e intereses

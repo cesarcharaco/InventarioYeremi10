@@ -50,7 +50,7 @@
     <div class="app-title d-flex justify-content-between align-items-center flex-wrap">
         <div>
             <h3 class="title"><i class="fa fa-address-book"></i> Cuentas por Cobrar</h3>
-            <p class="mb-0">Listado de clientes con saldo pendiente</p>
+            <p class="mb-0">Listado de clientes con Historial de Crédito</p>
         </div>
         <div>
             <button type="button" class="btn btn-success font-weight-bold btn-block-mobile" data-toggle="modal" data-target="#modalCreditoDirectoGeneral">
@@ -96,9 +96,7 @@
                                            : 0;
 
                                        // 2. Cálculo de Saldo a Favor considerando todas las formas de almacenamiento
-                                       $saldoFavor = $cliente->saldo_a_favor 
-                                           ?? $cliente->saldo_favor 
-                                           ?? ($cliente->creditos ? $cliente->creditos->sum('saldo_a_favor') : 0);
+                                       $saldoFavor = abs((float) ($cliente->saldo_total_favor ?? 0));
 
                                        // Si viene como valor negativo en el saldo pendiente acumulado
                                        if ($saldoFavor <= 0 && isset($cliente->saldo_total_pendiente) && $cliente->saldo_total_pendiente < 0) {
