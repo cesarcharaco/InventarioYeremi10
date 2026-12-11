@@ -1,0 +1,67 @@
+ADENDA 2 A LA MEMORIA DEL MÓDULO DE CRÉDITOS - 29-nov-2026
+(Se suma a "Memoria_modulo_creditos.md" y "Memoria_adenda_1.md". Pegar los tres en un chat nuevo.)
+
+A. Decisión de método de trabajo
+"Aplicar saldo" (CreditoService::procesarGestionSaldo, acción 'aplicar'): la decisión se aplaza hasta analizar todos los archivos.
+Si no es útil o necesita mejoras, se rediseña después.
+
+Se avanza archivo por archivo; no se programa nada hasta cerrar el análisis.
+
+B. Modelos revisados en esta entrega
+AbonoCredito (tabla abonos_credito)
+
+fillable: id_cliente, id_user, id_caja, monto_total_usd, pago_usd_efectivo, pago_bs_efectivo, pago_punto_bs, pago_pagomovil_bs, detalles, estado.
+NO incluye created_at ni updated_at.
+
+Relaciones: cliente, usuario (User), caja, detalles (hasMany AbonoDetalle). No hay relación directa a créditos ni a local.
+
+Sin casts. El local de un abono se obtiene por detalles -> credito -> venta -> id_local (criterio de la memoria principal).
+AbonoDetalle (tabla abono_detalles)
+
+fillable: id_abono, id_credito, monto_aplicado_usd (sin created_at/updated_at). Relaciones: abono, credito.
+CreditoInteres (tabla credito_intereses)
+
+timestamps desactivados (la tabla no los tiene). fillable incluye aplicado_en y estado; cast aplicado_en datetime.
+
+Relaciones: credito, administrador (User por id_user). Métodos: esConsistente(), scopeEnMes, getMontoInteresFormateadoAttribute.
+
+No guarda local: el local de un interés es el del crédito; el único rastro de quién lo aplicó es id_user.
+Caja (tabla cajas)
+
+Relaciones: user, local, ventas (id_caja), abonos (id_caja), ofertasIniciadas (ConfigOfertas por id_caja_origen), movimientos (CajaMovimiento).
+
+Casts de fechas y montos de cierre.
+
+C. HALLAZGOS NUEVOS
+H1. LA FECHA DEL ABONO SE DESCARTA (corrige la memoria principal, sección 6, registrarAbono).
+registrarAbono y storeDirecto* pasan 'created_at' => fecha a AbonoCredito::create y AbonoDetalle::create, pero esos modelos no lo tienen en fillable,
+así que Eloquent lo ignora y guarda la hora actual. Los créditos (Credito) y las ventas (asignadas por propiedad) sí respetan la fecha.
+Evidencia en los datos: el anticipo 990 tiene fecha 2026-11-28 00:00:00 mientras el abono 320 de la misma operación tiene 2026-11-28 14:38:59.
+Efecto: un abono con fecha pasada aparece con la fecha de hoy en show, PDFs, historialPorFecha y editAbono (que usa created_at como fecha visible).
+Verificar con una prueba (abono con fecha anterior). Solución posible: agregar created_at/updated_at a fillable, o asignar por propiedad.
+H2. "CAJA ACTIVA" SE DEFINE DE DOS FORMAS:
+- VentaController::create: Caja del local con estado 'abierta' -> first() (sin ordenar y sin revisar fecha_cierre).
+- CreditoController::obtenerCajaActiva: la de id más alto con estado abierta (LOWER/TRIM) y fecha_cierre nula.
+Si un local tuviera dos cajas abiertas, ventas y créditos podrían usar cajas distintas. Unificar en un solo método (criterio C22).
+H3. Los abonos "internos" con desglose en 0 (cruce de saldo, aplicar saldo) son coherentes con la caja (no entra efectivo) porque el cierre de caja
+usa los campos pago_* y movimientos; el problema es solo que cuentan como "último abono" (criterio C18).
+
+D. CRITERIOS NUEVOS (se suman a C1-C21)
+C22 Un único método "caja activa del local" para POS, créditos y servicio (estado abierta, fecha_cierre nula, id más reciente, bloqueada en la transacción).
+C23 Respetar la fecha elegida en abonos: fillable de created_at/updated_at en AbonoCredito y AbonoDetalle, o asignación por propiedad (probar antes).
+C24 Para filtrar por cuenta, basta whereHas('detalles.credito.venta', id_local en [...]) en AbonoCredito; no se necesita columna nueva en abonos_credito.
+
+E. PENDIENTE POR REVISAR (actualizado)
+Ya revisados: CreditoController, ClienteController, VentaController, CreditoService, modelos Cliente, Credito, AbonoCredito, AbonoDetalle, CreditoInteres, Caja.
+Faltan, en este orden sugerido:
+
+User (localActual, idsLocalesActivos, esAdmin, relación locales) 2. Venta 3. AutorizacionPin y CajaMovimiento
+
+Gates (AuthServiceProvider) 5. Rutas (web.php: créditos, clientes, ventas, cajas)
+
+Vistas: ventas.create (JS de crédito, excedente y PIN), creditos.index, creditos.show
+
+CREATE TABLE de ventas, autorizacion_pin y caja_movimientos
+
+Controlador de cajas (apertura/cierre: cómo suma abonos y movimientos)
+

@@ -22,10 +22,32 @@
                                 <option value="">-- Seleccione un cliente --</option>
                                 @foreach($todosLosClientes as $cli)
                                     <option value="{{ $cli->id }}">
-                                        {{ $cli->nombre }} ({{ $cli->identificacion }})
+                                        {{ $cli->nombre }} ({{ $cli->identificacion }}){{ $cli->credito_bloqueado ? ' 🔒 BLOQUEADO' : '' }}
                                     </option>
                                 @endforeach
                             </select>
+                        </div>
+                        {{-- Panel de información financiera del cliente seleccionado --}}
+                        <div class="col-md-12">
+                            <div id="info_cliente_general" class="alert alert-secondary mb-3" style="display:none;">
+                                <div class="d-flex justify-content-between align-items-center flex-wrap" style="gap:8px;">
+                                    <div>
+                                        <div class="font-weight-bold" id="info_cliente_nombre_general">--</div>
+                                        <small class="text-muted" id="info_cliente_ident_general">--</small>
+                                    </div>
+                                    <div class="text-right">
+                                        <div><small class="text-muted">Límite global:</small> <span class="font-weight-bold" id="info_cliente_limite_general">$0.00</span></div>
+                                        <div><small class="text-muted">Deuda global:</small> <span class="font-weight-bold text-danger" id="info_cliente_deuda_general">$0.00</span></div>
+                                        <div><small class="text-muted">Saldo a favor:</small> <span class="font-weight-bold text-info" id="info_cliente_favor_general">$0.00</span></div>
+                                        <div><small class="text-muted">Disponible:</small> <span class="font-weight-bold text-success" id="info_cliente_disponible_general">$0.00</span></div>
+                                    </div>
+                                </div>
+                                <div id="info_cliente_bloqueo_general" class="alert alert-danger mt-2 mb-0" style="display:none;">
+                                    <i class="fas fa-lock"></i>
+                                    <strong>Crédito bloqueado.</strong>
+                                    <span id="info_cliente_motivo_bloqueo_general"></span>
+                                </div>
+                            </div>
                         </div>
                         {{-- NUEVO CAMPO: SELECTOR DE LOCAL PARA ADMIN --}}
                         @if(auth()->user()->esAdmin())
@@ -78,7 +100,7 @@
                     <button type="button" class="btn btn-secondary" data-dismiss="modal">
                         <i class="fa fa-times"></i> Cancelar
                     </button>
-                    <button type="submit" class="btn btn-success font-weight-bold">
+                    <button type="submit" class="btn btn-success font-weight-bold" id="btnGuardarCreditoDirectoGeneral">
                         <i class="fa fa-check"></i> Guardar Crédito Directo
                     </button>
                 </div>

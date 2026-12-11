@@ -1,0 +1,79 @@
+ADENDA 1 AL PLAN TÉCNICO DE CRÉDITOS - 30-nov-2026
+Esta adenda SUSTITUYE lo indicado del "Plan técnico - Módulo de Créditos v1.0". Lo que no se menciona aquí sigue vigente.
+
+1. ACLARACIÓN DEL NEGOCIO (reemplaza el supuesto S1)
+Los clientes son GLOBALES para créditos y ventas: cualquier local puede venderles y darles crédito.
+
+Las deudas son ÚNICAS POR LOCAL: cada local lleva su propia cuenta del cliente (créditos, abonos, indexaciones, saldo a favor).
+
+El límite de crédito es GLOBAL (del cliente): la suma de la deuda de todos los locales más el crédito nuevo no puede superarlo.
+
+El bloqueo de crédito es GLOBAL (del cliente).
+
+clientes.id_local queda solo como local de alta (informativo). Ya no es la referencia del historial.
+
+Cuenta = (cliente, local). El local de un crédito es el de la caja de su venta; el de un abono, el de su caja; el de una indexación, el de su crédito.
+S1 del plan v1.0 queda ANULADO. Con esto vuelve a tener sentido el selector de local del admin.
+
+2. REGLAS QUE CAMBIAN (reemplazan R1, R3, R4, R5, R6, R7, R8, R10, R11 del plan v1.0)
+R1 Alcance: cualquier usuario habilitado busca y selecciona cualquier cliente. El DETALLE de la cuenta (créditos, abonos, indexaciones, saldo a favor) solo se ve y opera en los locales activos del usuario. El admin ve todos los locales, con filtro por local y la opción "Todos".
+R1b (S5, por confirmar) Quien no es admin ve del resto de locales únicamente el TOTAL de deuda global y el disponible del cliente (necesario para explicar un rechazo), sin detalle.
+R3 Caja: toda operación se registra en una caja abierta del LOCAL DONDE SE OPERA. No admin: su local con caja abierta. Admin: elige el local; ahí debe haber una caja abierta (se usa la suya o la abierta del local, y queda auditado quién operó).
+R4 Deuda local = suma de saldo_pendiente de los créditos pendientes del cliente en ese local. Deuda global = suma de todos los locales.
+R5 Crédito nuevo (directo o POS): cliente no bloqueado, límite global > 0 y deuda global + monto <= límite global. Se evalúa con lockForUpdate sobre la fila del cliente (única fila global: protege contra créditos simultáneos en dos locales).
+R6 Bloqueo global: lo gestionan admin y encargado; guarda quién, cuándo y motivo; se notifica a los admin y a los encargados de los locales donde el cliente tiene deuda; queda en Auditoría.
+R7 Abono: FIFO solo entre los créditos pendientes del local donde se opera. El excedente, o el abono sin deuda en ese local, crea saldo a favor (anticipo) de ESE local.
+R8 El saldo a favor pertenece a la cuenta (cliente, local) y no se usa en otro local.
+R10 Indexación: solo sobre los créditos pendientes del cliente en el local seleccionado (encargado: el suyo; admin: elige). Anular: motivo obligatorio; si el crédito ya estaba pagado, el excedente va a saldo a favor de ese local.
+R11 Eliminar crédito: solo el último crédito de la cuenta (cliente, local).
+S4 Editar o anular abono: solo el último abono de la cuenta (cliente, local), con su caja abierta y sin operaciones posteriores en esa cuenta.
+
+3. INVARIANTES REVISADOS (reemplazan I1, I2, I3, I10)
+I1 Crédito: id_local del crédito = local de la caja de su venta.
+I2 Abono: id_local del abono = local de su caja.
+I3 Detalle de abono: crédito y abono tienen el mismo cliente y el mismo local.
+I10 Indexación: id_local = id_local de su crédito (informativo: el usuario tenía asignación en ese local, salvo admin).
+I11 Anticipos: cada anticipo pertenece a un local y su cuenta coincide.
+I12 Límite global: ningún cliente tiene deuda global creada DESPUÉS de la Entrega C que supere su límite global (informe).
+I4 a I9 siguen igual. clientes.id_local no tiene invariante.
+
+4. CAMBIOS POR FASE
+F1 (datos): D2 queda corregido: los SQL de actualización de locales YA se ejecutaron en el SERVIDOR (después de subir los cambios de errores). Por eso F1 pasa a ser VERIFICACIÓN: reconstruir qué se cambió, re-ejecutar los diagnósticos de solo lectura en el servidor y corregir solo lo que falte. No se repite ningún UPDATE sin conocer el SQL ejecutado y sin respaldo previo.
+F2 (esquema): se AGREGA la migración M6: columna id_local en creditos, abonos_credito y credito_intereses; backfill desde la caja (ventas.id_caja -> cajas.id_local, abonos_credito.id_caja -> cajas.id_local, credito_intereses por su crédito); índice (id_cliente, id_local, estado) y FK a local; luego NOT NULL. Los servicios son los únicos que escriben id_local. M4 se amplía con estas FK.
+F3 (núcleo): CajaContext recibe (usuario, local donde se opera); scopes por local de la cuenta (Policies de cuenta); EstadoCuentaService::resumen(cliente, local) y resumenGlobal(cliente) (deuda global, disponible, límite); ElegibilidadCreditoService usa la deuda global.
+F4: el admin mantiene id_local en abono, crédito directo e indexación (se valida que exista caja abierta ahí); el no admin recibe el local forzado por servidor. El FIFO y el anticipo se limitan al local. El excedente del POS crea el anticipo en el local de la caja.
+F5: ClienteController: alta global (id_local = local de alta); búsqueda global; sin cambio de local por deuda (ya no aplica); límite y bloqueo globales con auditoría y notificación a los locales con deuda.
+F6 (vistas): show con selector de local para admin ("Todos" muestra la suma y el detalle por local); encabezado con límite global, deuda global y disponible; bloques de deuda y saldo a favor por local; no admin ve su local + total global (R1b); PDF y productos por local; el "banner de excepciones" cambia a "registros cuyo id_local no coincide con su caja".
+F7: sin cambios.
+
+5. PRUEBAS NUEVAS Y CAMBIADAS
+T1 cambia: un vendedor del local A abre el estado de cuenta de un cliente: ve su cuenta del local A y el total global; NO ve créditos ni abonos del local B (ni por URL ni alterando el id_local).
+T2 cambia: el encargado de A ve clientes globales, pero opera solo la cuenta de A.
+T25 Límite global: deuda en A + crédito nuevo en B por encima del límite -> rechazado en B; dos solicitudes simultáneas en A y B -> solo una pasa si juntas superan el límite.
+T26 FIFO: un abono en A solo reduce créditos de A, aunque B tenga créditos más antiguos.
+T27 Un anticipo de A no se aplica ni se muestra como disponible en B.
+T28 Bloqueo global puesto desde A impide crédito en B; los abonos en B siguen permitidos.
+T29 Admin: selector de local; abono en un local sin caja abierta -> rechazado.
+T30 Auditoría: cada operación nueva deja un registro cuyos valores incluyen id_cliente e id_local y aparece en el visor de auditoría con el cliente asociado.
+
+6. AUDITORÍA (lo visto)
+Tabla auditoria_sistema con: id, id_user, accion (INSERT, UPDATE, DELETE), tabla_afectada, registro_id, valores_anteriores y valores_nuevos (JSON) y ejecutado_en. Gate de lectura: ver-historial-total.
+
+El visor enlaza el cliente tomando id_cliente de los JSON (o registro_id si la tabla es clientes). Los registros de este módulo deben incluir id_cliente (y id_local) en sus valores para aparecer con el cliente.
+
+PENDIENTE: cómo se ESCRIBEN las filas (disparadores de MySQL, observer o trait de Laravel). Si son disparadores, el bloqueo, el límite y los cambios de saldo se auditarán automáticamente al cambiar las tablas, y id_user depende de una variable de sesión de MySQL; si es código de Laravel hay que llamarlo en cada servicio. No se diseña la Fase 3.7 hasta saberlo.
+
+7. ENTORNO
+Laravel ^10.10, PHP ^8.1, PHPUnit ^10, yajra/laravel-datatables ^10, dompdf, maatwebsite/excel, adminlte, laravelcollective/html. Código compatible con PHP 8.1 (se puede usar match y propiedades readonly; no se usan funciones de PHP 8.2 o superior).
+
+Despliegue con Git (GitHub) en el servidor: una rama por entrega, etiqueta antes de cada despliegue, git pull en el servidor y luego migrate. El archivo .env no se toca.
+
+8. PENDIENTES PARA ARRANCAR LA FASE 0
+El SQL de actualización de locales ejecutado en el servidor y si existe respaldo anterior a esa ejecución.
+
+Cómo se escribe auditoria_sistema (disparadores o código; SHOW TRIGGERS o el trait/observer).
+
+Confirmar R1b (S5), S2, S3 y S4 (S2 se ajusta como en R3).
+
+Privacidad: no pegar en herramientas externas dumps con datos reales de clientes, el .env ni credenciales; anonimizar nombres e identificaciones.
+

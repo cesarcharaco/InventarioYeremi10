@@ -5,11 +5,17 @@
 use App\Models\Local;
 use App\Models\Cliente;
 use App\Models\User;
+use App\Models\Venta;
+use App\Models\Credito;
+use App\Models\AbonoCredito;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use App\Notifications\AlertaSistemaNotification;
+use Illuminate\Support\Arr;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ClienteController extends Controller
 {
@@ -50,73 +56,99 @@ class ClienteController extends Controller
      */
     public function store(Request $request)
     {
+        $esInvitado = !auth()->check();
+
         $rules = [
-            'identificacion' => 'required|string|unique:clientes,identificacion',
+            'identificacion' => ['required', 'string', 'max:20'],
             'nombre'         => 'required|string|max:255',
             'alias'          => 'nullable|string|max:255',
             'telefono'       => 'required|string',
             'id_local'       => 'required|exists:local,id',
-            'limite_credito' => 'nullable|numeric|min:0',
             'direccion'      => 'nullable|string',
         ];
 
-        if (!auth()->check()) {
-            $rules['email']    = 'required|email|unique:users,email';
-            $rules['password'] = 'required|string|min:8|confirmed';
+        if ($esInvitado) {
+            $rules['email']          = 'required|email|unique:users,email';
+            $rules['password']       = 'required|string|min:8|confirmed';
+            $rules['identificacion'][] = 'unique:users,cedula';
+        } else {
+            Gate::authorize('gestionar-clientes');
+            $rules['identificacion'][] = 'unique:clientes,identificacion';
+            $rules['limite_credito'] = 'nullable|numeric|min:0';
         }
-
         $datos = $request->validate($rules);
+
+        $datosCliente = Arr::only($datos, ['identificacion', 'nombre', 'alias', 'telefono', 'id_local', 'direccion']);
 
         try {
             DB::beginTransaction();
 
-            if (auth()->check()) {
-                Gate::authorize('gestionar-clientes');
-                $datos['activo'] = $request->input('activo', 'activo');
-                
-                Cliente::create($datos);
-                $mensaje = 'Cliente registrado exitosamente.';
-                $ruta = 'clientes.index';
-            } else {
-                $datos['activo'] = 'pendiente';
-                
-                $user = User::create([
-                    'name'     => $datos['nombre'],
-                    'alias'    => $datos['alias'],
-                    'cedula'   => $datos['identificacion'],
-                    'telefono' => $datos['telefono'],
-                    'email'    => $datos['email'],
-                    'password' => Hash::make($datos['password']),
-                    'role'     => User::ROLE_CMAYORISTA,
-                    'activo'   => false,
+            if (!$esInvitado) {
+                $datosCliente['activo'] = 'activo';
+                $datosCliente['limite_credito'] = auth()->user()->can('gestionar-creditos-avanzado')
+                    ? (float) ($datos['limite_credito'] ?? 0) : 0;
+
+                Cliente::create($datosCliente);
+                DB::commit();
+                return redirect()->route('clientes.index')->with('success', 'Cliente registrado exitosamente.');
+            }
+
+            // Registro público de mayorista
+            $existente = Cliente::where('identificacion', $datos['identificacion'])->lockForUpdate()->first();
+
+            if ($existente && ($existente->user_id || $existente->activo === 'suspendido')) {
+                throw ValidationException::withMessages([
+                    'identificacion' => 'Esta identificación ya está registrada. Contacta a la tienda.',
                 ]);
-                
-                $user->locales()->attach($datos['id_local'], ['status' => 'activo']);
-                Cliente::create($datos);
+            }
 
-                $gerentes = User::whereIn('role', ['admin', 'encargado'])->get();
-                $detalles = [
-                    'titulo'  => '🆕 Nuevo Mayorista Pendiente',
-                    'mensaje' => "El cliente {$datos['nombre']} se ha registrado y espera activación.",
-                    'url'     => route('clientes.pendientes'),
-                    'icono'   => 'fas fa-user-clock text-info'
-                ];
+            $user = User::create([
+                'name'     => $datos['nombre'],
+                'alias'    => $datos['alias'] ?? null,
+                'cedula'   => $datos['identificacion'],
+                'telefono' => $datos['telefono'],
+                'email'    => $datos['email'],
+                'password' => Hash::make($datos['password']),
+                'role'     => User::ROLE_CMAYORISTA,
+                'activo'   => false,
+            ]);
+            $user->locales()->attach($datos['id_local'], ['status' => 'activo']);
 
-                foreach ($gerentes as $gerente) {
-                    $gerente->notify(new AlertaSistemaNotification($detalles));
-                }
+            if ($existente) {
+                // Cliente existente: conserva sus datos, historial y límite. Solo se vincula.
+                $existente->update(['user_id' => $user->id]);
+            } else {
+                Cliente::create($datosCliente + [
+                    'user_id'        => $user->id,
+                    'activo'         => 'pendiente',
+                    'limite_credito' => 0,
+                ]);
+            }
 
-                auth()->logout();
-                $mensaje = 'Tu registro ha sido enviado. Un administrador lo revisará pronto.';
-                $ruta = 'login';
+            $detalles = [
+                'titulo'  => '🆕 Nuevo Mayorista Pendiente',
+                'mensaje' => $existente
+                    ? "{$datos['nombre']} (cliente existente con historial) solicita acceso como mayorista. Verifica su identidad antes de activar."
+                    : "El cliente {$datos['nombre']} se ha registrado y espera activación.",
+                'url'     => route('clientes.pendientes'),
+                'icono'   => 'fas fa-user-clock text-info',
+            ];
+            foreach (User::whereIn('role', [User::ROLE_SUPERADMIN, User::ROLE_ENCARGADO])->get() as $gerente) {
+                $gerente->notify(new AlertaSistemaNotification($detalles));
             }
 
             DB::commit();
-            return redirect()->route($ruta)->with('success', $mensaje);
+            auth()->logout();
+            return redirect()->route('login')
+                ->with('success', 'Tu registro ha sido enviado. Un administrador lo revisará pronto.');
 
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            throw $e;
         } catch (\Exception $e) {
             DB::rollBack();
-            return back()->withErrors(['error' => 'Error al registrar: ' . $e->getMessage()])->withInput();
+            \Log::error($e);
+            return back()->withErrors(['error' => 'No se pudo completar el registro.'])->withInput();
         }
     }
 
@@ -180,20 +212,47 @@ class ClienteController extends Controller
     {
         Gate::authorize('gestionar-clientes');
 
-        $cliente = Cliente::findOrFail($id);
-        $request->validate([
-            'identificacion' => 'required|string|unique:clientes,identificacion,' . $id,
-            'nombre'         => 'required|string|max:255',
-            'alias'          => 'nullable|string|max:255',
-            'telefono'       => 'nullable|string',
-            'id_local'       => 'required|exists:local,id',
-            'limite_credito' => 'required|numeric|min:0',
-        ]);
+        $cliente = Cliente::with('user')->findOrFail($id);
 
-        $cliente->update($request->all());
+        $rules = [
+            'identificacion' => ['required', 'string', 'max:20',
+                Rule::unique('clientes', 'identificacion')->ignore($cliente->id)],
+            'nombre'    => 'required|string|max:255',
+            'alias'     => 'nullable|string|max:255',
+            'telefono'  => 'nullable|string',
+            'id_local'  => 'required|exists:local,id',
+            'direccion' => 'nullable|string',
+        ];
 
-        return redirect()->route('clientes.index')
-            ->with('success', 'Datos del cliente actualizados.');
+        if ($cliente->user_id) {
+            $rules['identificacion'][] = Rule::unique('users', 'cedula')->ignore($cliente->user_id);
+        }
+
+        $puedeEditarLimite = auth()->user()->can('gestionar-creditos-avanzado');
+        if ($puedeEditarLimite) {
+            $rules['limite_credito'] = 'required|numeric|min:0';
+        }
+
+        $request->validate($rules);
+
+        $datos = $request->only(['identificacion', 'nombre', 'alias', 'telefono', 'id_local', 'direccion']);
+        if ($puedeEditarLimite) {
+            $datos['limite_credito'] = $request->input('limite_credito');
+        }
+
+        try {
+            DB::transaction(function () use ($cliente, $datos) {
+                $cliente->update($datos);
+                if ($cliente->user) {
+                    $cliente->user->update(['cedula' => $datos['identificacion']]);
+                }
+            });
+        } catch (\Exception $e) {
+            \Log::error($e);
+            return back()->withInput()->with('error', 'No se pudo actualizar el cliente.');
+        }
+
+        return redirect()->route('clientes.index')->with('success', 'Datos del cliente actualizados.');
     }
 
     /**
@@ -203,71 +262,42 @@ class ClienteController extends Controller
     {
         Gate::authorize('eliminar-clientes');
 
+        $cliente = Cliente::findOrFail($id);
+        
         try {
-            DB::transaction(function () use ($id) {
-                $cliente = Cliente::with(['creditos.venta.detalles.insumo.existencias', 'creditos.abonos', 'creditos.intereses'])->findOrFail($id);
 
-                // 1. Limpiar todos los créditos y ventas asociadas al cliente
-                foreach ($cliente->creditos as $credito) {
-                    $venta = $credito->venta;
+        $tieneRegistros =
+            Venta::where('id_cliente', $cliente->id)->exists()
+            || Credito::where('id_cliente', $cliente->id)->exists()
+            || AbonoCredito::where('id_cliente', $cliente->id)->exists();
 
-                    if ($venta) {
-                        if ($venta->detalles->isNotEmpty()) {
-                            foreach ($venta->detalles as $detalle) {
-                                if ($detalle->insumo) {
-                                    $existencia = $detalle->insumo->existencias()->first();
-                                    if ($existencia) {
-                                        $existencia->increment('cantidad', $detalle->cantidad);
-                                    }
-                                }
-                            }
-                            $venta->detalles()->delete();
-                        }
-                        $venta->delete();
-                    }
+        if ($tieneRegistros) {
+            return back()->with('error', 'No se puede eliminar: el cliente tiene ventas, créditos o abonos registrados.');
+        }
 
-                    $credito->abonos()->delete();
-                    $credito->intereses()->delete();
-                    $credito->delete();
-                }
+        if ($cliente->user_id) {
+            return back()->with('error', 'No se puede eliminar: el cliente tiene un usuario mayorista vinculado.');
+        }
 
-                // 2. Limpiar ventas directas asociadas si la relación existe
-                if (method_exists($cliente, 'ventas')) {
-                    foreach ($cliente->ventas as $ventaDirecta) {
-                        if ($ventaDirecta->detalles->isNotEmpty()) {
-                            foreach ($ventaDirecta->detalles as $detalle) {
-                                if ($detalle->insumo) {
-                                    $existencia = $detalle->insumo->existencias()->first();
-                                    if ($existencia) {
-                                        $existencia->increment('cantidad', $detalle->cantidad);
-                                    }
-                                }
-                            }
-                            $ventaDirecta->detalles()->delete();
-                        }
-                        $ventaDirecta->delete();
-                    }
-                }
-
-                // 3. Eliminar el registro del cliente
-                $cliente->delete();
-            });
-
-            return redirect()->route('clientes.index')
-                ->with('info', 'Cliente, sus créditos, ventas asociadas e historial fueron eliminados correctamente. El inventario fue actualizado.');
-
+            $cliente->delete();
+            return redirect()->route('clientes.index')->with('success', 'Cliente eliminado correctamente.');
         } catch (\Exception $e) {
-            return redirect()->back()
-                ->with('error', 'Ocurrió un error al intentar eliminar el cliente: ' . $e->getMessage());
+            \Log::error($e);
+            return back()->with('error', 'No se pudo eliminar el cliente.');
         }
     }
 
     public function storeAjax(Request $request)
     {
+        Gate::authorize('gestionar-clientes');
+
         $validator = \Validator::make($request->all(), [
-            'identificacion' => 'required|unique:clientes,identificacion',
+            'identificacion' => 'required|string|max:20|unique:clientes,identificacion',
             'nombre'         => 'required|string|max:255',
+            'alias'          => 'nullable|string|max:255',
+            'telefono'       => 'nullable|string',
             'id_local'       => 'required|exists:local,id',
+            'limite_credito' => 'nullable|numeric|min:0',
         ]);
 
         if ($validator->fails()) {
@@ -278,28 +308,27 @@ class ClienteController extends Controller
             ], 422);
         }
 
-        try {
-            $cliente = DB::transaction(function () use ($request) {
-                return Cliente::create([
-                    'identificacion' => trim($request->identificacion),
-                    'nombre'         => trim($request->nombre),
-                    'alias'          => trim($request->alias),
-                    'telefono'       => $request->telefono,
-                    'limite_credito' => $request->limite_credito ?? 0,
-                    'id_local'       => $request->id_local,
-                    'activo'         => 'activo',
-                ]);
-            });
+        $limite = auth()->user()->can('gestionar-creditos-avanzado')
+            ? (float) ($request->limite_credito ?? 0) : 0;
 
-            return response()->json([
-                'success' => true,
-                'cliente' => $cliente,
-            ], 200);
+        try {
+            $cliente = DB::transaction(fn () => Cliente::create([
+                'identificacion' => trim($request->identificacion),
+                'nombre'         => trim($request->nombre),
+                'alias'          => trim((string) $request->alias),
+                'telefono'       => $request->telefono,
+                'limite_credito' => $limite,
+                'id_local'       => $request->id_local,
+                'activo'         => 'activo',
+            ]));
+
+            return response()->json(['success' => true, 'cliente' => $cliente], 200);
 
         } catch (\Exception $e) {
+            \Log::error($e);
             return response()->json([
                 'success' => false,
-                'message' => 'Error al guardar: ' . $e->getMessage(),
+                'message' => 'No se pudo guardar el cliente.',
             ], 500);
         }
     }
@@ -307,33 +336,62 @@ class ClienteController extends Controller
     public function listaActivar()
     {
         Gate::authorize('gestionar-clientes');
-        $clientes = Cliente::where('activo', 'pendiente')->get();
+
+        $clientes = Cliente::with('user')
+            ->where('activo', 'pendiente')
+            ->orWhereHas('user', fn($q) => $q->where('activo', false))
+            ->get();
+
         return view('clientes.lista_activar', compact('clientes'));
     }
 
     public function activar($id)
     {
         Gate::authorize('gestionar-clientes');
-        
-        $cliente = Cliente::findOrFail($id);
+
+        $cliente = Cliente::with('user')->findOrFail($id);
 
         try {
-            DB::beginTransaction();
-
-            $cliente->update(['activo' => 'activo']);
-
-            $user = User::where('cedula', $cliente->identificacion)->first();
-            
-            if ($user) {
-                $user->update(['activo' => true]);
-            }
-
-            DB::commit();
-            return redirect()->route('clientes.pendientes')->with('success', 'Cliente y usuario activados correctamente.');
-
+            DB::transaction(function () use ($cliente) {
+                $cliente->update(['activo' => 'activo']);
+                if ($cliente->user) {
+                    $cliente->user->update(['activo' => true]);
+                }
+            });
+            return redirect()->route('clientes.pendientes')
+                ->with('success', 'Cliente y usuario activados correctamente.');
         } catch (\Exception $e) {
-            DB::rollBack();
-            return back()->withErrors(['error' => 'Error al activar: ' . $e->getMessage()]);
+            \Log::error($e);
+            return back()->withErrors(['error' => 'No se pudo activar al cliente.']);
         }
+    }
+
+    /**
+     * Verifica si ya existe un cliente con la cédula indicada (para el registro rápido del POS).
+     */
+    public function verificarCedula(Request $request)
+    {
+        Gate::authorize('gestionar-clientes');
+
+        $request->validate([
+            'identificacion' => 'required|string',
+        ]);
+
+        $cliente = Cliente::where('identificacion', trim($request->identificacion))->first();
+
+        if (!$cliente) {
+            return response()->json(['existe' => false]);
+        }
+
+        return response()->json([
+            'existe' => true,
+            'cliente' => [
+                'id'              => $cliente->id,
+                'nombre'          => $cliente->nombre,
+                'identificacion'  => $cliente->identificacion,
+                'limite_credito'  => $cliente->limite_credito,
+                'saldo_pendiente' => $cliente->saldo_pendiente ?? 0,
+            ],
+        ]);
     }
 }

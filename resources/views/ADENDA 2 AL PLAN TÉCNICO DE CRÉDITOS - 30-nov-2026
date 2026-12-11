@@ -1,0 +1,70 @@
+ADENDA 2 AL PLAN TÉCNICO DE CRÉDITOS - 30-nov-2026
+Se suma al Plan v1.0 y a la Adenda 1. Donde choque con ellos, esta adenda manda.
+
+1. AUDITORÍA: CÓMO FUNCIONA DE VERDAD
+La escritura la hace App\Observers\AuditoriaObserver (observer de Eloquent): created -> INSERT con todos los atributos; updated -> UPDATE solo con los campos que cambiaron (sin updated_at); deleted -> DELETE con los atributos. Usa Auth::id() (null = "Sistema").
+Consecuencias para el plan:
+A1. Solo se audita lo que pasa por MODELOS Eloquent con el observer registrado. Un UPDATE por query builder (Modelo::where(...)->update(...)), DB::table(...) o SQL manual NO deja registro. Fase 0 incluye un inventario (búsqueda en el código) de esas llamadas sobre tablas auditadas (creditos, abonos_credito, abono_detalles, credito_intereses, clientes, cajas, autorizacion_pines, caja_movimientos, ventas) y se convierten a modelo con save()/update() de instancia. Verificar también increment() y decrement().
+A2. En los UPDATE solo se guardan los campos modificados, así que id_cliente casi nunca está en el JSON; el visor de auditoría muestra "N/A" como cliente en esos casos. Solución propuesta (M7): agregar a auditoria_sistema las columnas id_cliente e id_local (nullable); el observer las llena desde el modelo (atributo id_cliente / id_local, o la relación del crédito en abono_detalles y credito_intereses); el visor usa COALESCE(columna, JSON actual) para que las filas viejas sigan funcionando. Relleno opcional de filas viejas desde el JSON y desde registro_id.
+A3. Secretos: created() guarda TODOS los atributos. En autorizacion_pines quedaría el PIN en claro en el historial, visible para quien tenga ver-historial-total. Se agrega al observer una lista de exclusión por modelo (pin en autorizacion_pines; password y remember_token si User está observado).
+A4. Mapa de eventos de negocio (no hacen falta llamadas manuales si los modelos están observados): bloqueo y límite = UPDATE clientes; PIN solicitado y usado = INSERT y UPDATE autorizacion_pines; crédito directo = INSERT ventas y creditos; abono = INSERT abonos_credito y abono_detalles + UPDATE creditos; indexación = INSERT credito_intereses + UPDATE creditos; anulaciones = UPDATE de estado; cierre = UPDATE cajas.
+Por eso la Fase 3.7 se reduce a: registrar el observer en los modelos que falten (CreditoInteres, AbonoDetalle, AutorizacionPin, Caja, CajaMovimiento, según lo que ya tengan), excluir secretos y agregar contexto (A2).
+A5. El insert de auditoría ocurre dentro de la transacción de negocio: si falla en created o updated, la operación se revierte (deleted lo ignora). Se acepta: sin auditoría no hay operación.
+PENDIENTE: ver dónde se registra el observer (AppServiceProvider::boot, EventServiceProvider o atributos en los modelos) para saber qué modelos están cubiertos hoy.
+
+2. PARCHES PROPUESTOS ANTES QUE YA NO APLICAN (modelo por cuenta)
+En respuestas anteriores se propuso exigir que clientes.id_local coincida con el local donde se opera. Con la regla de clientes globales esto es INCORRECTO. NO aplicar, o REVERTIR si ya se aplicó:
+(a) La validación "if ($cliente->id_local !== $idLocal)" en storeDirecto, storeDirectoGeneral y registrarAbono.
+(b) El filtro por id_local de clientes en el modal de crédito directo del index ($todosLosClientes con whereIn('id_local', $misLocales)).
+(c) La "simplificación" de filtrar el index por clientes.id_local.
+(d) La consulta que comparaba registros contra clientes.id_local como criterio de error (el ruido de la caja 1 sigue siendo histórico; el criterio nuevo está en la sección 3).
+SE MANTIENE el parche de updateAbono: el local del anticipo sale de la caja y los créditos del abono (verificarAccesoLocalAbono), nunca de auth()->user()->id_local ?? 1.
+HOTFIX inmediato (independiente del plan): confirmar si ese parche está aplicado en el servidor; si no, cada edición de abono con excedente crea otra venta en el local 1.
+
+3. LECTURA DE LOS RESULTADOS DE DISPARIDAD CON EL MODELO NUEVO
+Caja 1 (local 1): créditos MIG- y CRD- y abonos 1 a 10, carga masiva (10:00:00 y 14:15:00) y créditos directos del admin. HISTÓRICO exento (lista de legado).
+
+Cliente 196, crédito 989 (venta ANT-XQS1QC): venta guardada en local 1 pero con caja del local 5. Inconsistencia real; la corrección debe dejarla en local 5 (el local de su caja).
+
+Cliente 197 (CLIENTE DE PRUEBA, alta en local 3, operaciones en local 5): LEGÍTIMO con clientes globales. Ya no se cambia clientes.id_local = 5 por esto.
+
+Regla B aplicada en el servidor (ventas.id_local de CRD-/ANT- del local 1 = clientes.id_local): como regla general es incorrecta con cuentas por local, porque la cuenta es del local donde se operó, no del local de alta del cliente. En los casos conocidos coincide (créditos directos del admin para clientes del local 3; cliente 196 con local 5), pero se debe verificar. Consulta de verificación (solo lectura):
+
+SELECT v.id, v.codigo_factura, v.id_local AS local_venta, ca.id_local AS local_caja, v.id_caja,
+cr.id AS id_credito, cr.id_cliente, cl.id_local AS local_cliente
+FROM ventas v
+JOIN cajas ca ON ca.id = v.id_caja
+LEFT JOIN creditos cr ON cr.id_venta = v.id
+LEFT JOIN clientes cl ON cl.id = cr.id_cliente
+WHERE v.id_local <> ca.id_local
+ORDER BY v.id;
+
+Qué hacer con el resultado: filas de caja 1 con local de venta 3 (créditos directos del admin): se dejan como legado con su local de venta (local de la cuenta = ventas.id_local). Filas posteriores o no históricas: se corrige ventas.id_local = cajas.id_local (caso 989 -> 5), con respaldo y vista previa.
+
+4. CAMBIOS AL PLAN
+M6 (id_local en creditos, abonos_credito, credito_intereses): reglas de relleno revisadas:
+
+creditos.id_local = ventas.id_local de su venta.
+
+abonos_credito.id_local = local de los créditos a los que aplica (abono_detalles -> creditos.id_local); si no tiene detalle o mezcla locales, se usa el local de su caja y se informa como anomalía.
+
+credito_intereses.id_local = creditos.id_local.
+
+Antes de poner NOT NULL y las FK se entrega el informe de anomalías (abonos que mezclan locales, abonos con caja de otro local).
+Invariantes I1 e I2: estrictos solo para registros posteriores a un CORTE (fecha o id de venta que se fija al cerrar la Fase 1). Los anteriores se revisan contra la lista de legado aprobada (caja 1 y casos explícitos).
+Regla de servicio nueva: toda venta de crédito (directo, anticipo o ANT-) se crea con ventas.id_local = local de la caja que opera; el servicio lo fuerza. Nunca se lee id_local desde el usuario con valor por defecto.
+Fase 3.7 como en la sección 1 (A1 a A5). Se agrega M7 (columnas de contexto en auditoria_sistema).
+Prueba nueva T31: crear, editar y anular un abono y una indexación deja registros de auditoría con id_cliente e id_local y se ven con su cliente en el visor; en autorizacion_pines el PIN no aparece en el historial.
+Prueba nueva T32: ninguna operación del módulo usa UPDATE por query builder sobre tablas auditadas (verificado por búsqueda en el código).
+
+5. PENDIENTES PARA LA FASE 0
+Dónde se registra el observer y qué modelos lo tienen.
+
+Qué SQL (regla A y regla B, y cuál versión de la B) se ejecutó en el servidor, y si hay respaldo previo.
+
+Si los parches (a), (b), (c) y el de updateAbono están en el código del servidor.
+
+Resultado de la consulta de verificación de la sección 3.
+
+Confirmar S5, S2, S3 y S4 de la Adenda 1.
+

@@ -28,6 +28,8 @@ return new class extends Migration
             
             $table->enum('activo',['activo','pendiente','suspendido'])->default('activo');
             $table->decimal('saldo_a_favor')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable()->unique()->after('id');
+            $table->foreign('user_id')->references('id')->on('users')->nullOnDelete();
             $table->timestamps();
         });
     }

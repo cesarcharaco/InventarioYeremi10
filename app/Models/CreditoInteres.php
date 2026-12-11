@@ -11,6 +11,7 @@ class CreditoInteres extends Model
 
     protected $fillable = [
         'id_credito',
+        'id_local',
         'id_user',
         'porcentaje',
         'monto_interes',
@@ -18,52 +19,40 @@ class CreditoInteres extends Model
         'saldo_nuevo',
         'observacion',
         'aplicado_en',
-        'estado'
+        'estado',
     ];
 
-    // Para tratar 'aplicado_en' como una instancia de Carbon automáticamente
     protected $casts = [
         'aplicado_en' => 'datetime',
     ];
 
-    public $timestamps = false; // Ya que usas 'aplicado_en' manualmente
+    public $timestamps = false;
 
-    /**
-     * El crédito al que se le aplicó el interés.
-     */
-    public function credito()
+    public function credito(): BelongsTo
     {
         return $this->belongsTo(Credito::class, 'id_credito');
     }
 
-    /**
-     * El administrador que realizó la acción.
-     */
-    public function administrador()
+    public function local(): BelongsTo
+    {
+        return $this->belongsTo(Local::class, 'id_local');
+    }
+
+    public function administrador(): BelongsTo
     {
         return $this->belongsTo(User::class, 'id_user');
     }
 
-    /**
-     * Retorna el monto del interés formateado para visualización rápida
-     */
     public function getMontoInteresFormateadoAttribute()
     {
         return '$' . number_format($this->monto_interes, 2);
     }
 
-    /**
-     * Verifica si el registro de interés es financieramente consistente
-     */
     public function esConsistente()
     {
-        // Tolerancia mínima por temas de redondeo (ej. 0.001)
         return abs(($this->saldo_anterior + $this->monto_interes) - $this->saldo_nuevo) < 0.01;
     }
 
-    /**
-     * Scope para filtrar por fecha (útil para reportes mensuales)
-     */
     public function scopeEnMes($query, $mes, $año)
     {
         return $query->whereMonth('aplicado_en', $mes)

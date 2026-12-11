@@ -61,6 +61,23 @@
 
     <div class="basic-tb-hd text-center">          
         @include('layouts.partials.flash-messages')
+        @if(auth()->user()->esAdmin())
+        <div class="d-flex flex-wrap align-items-center mb-3" style="gap: 8px;">
+            <span class="text-muted small font-weight-bold">Local:</span>
+
+            <a href="{{ route('creditos.index') }}"
+               class="btn btn-sm {{ is_null($idLocal) ? 'btn-primary' : 'btn-outline-primary' }}">
+                Todos
+            </a>
+
+            @foreach($locales as $loc)
+                <a href="{{ route('creditos.index') }}?local={{ $loc->id }}"
+                   class="btn btn-sm {{ $idLocal == $loc->id ? 'btn-primary' : 'btn-outline-primary' }}">
+                    {{ $loc->nombre }}
+                </a>
+            @endforeach
+        </div>
+        @endif
     </div>
 
     <div class="row">
@@ -83,6 +100,9 @@
                                     <div class="font-weight-bold">{{ $cliente->nombre }}</div>
                                     @if(!empty($cliente->alias))
                                         <small class="text-muted d-block">({{ $cliente->alias }})</small>
+                                    @endif
+                                    @if($cliente->credito_bloqueado)
+                                        <span class="badge badge-danger ml-1" title="Crédito bloqueado"><i class="fas fa-lock"></i></span>
                                     @endif
                                 </td>
                                 <td class="d-none d-md-table-cell text-muted">
@@ -125,9 +145,37 @@
                                    @endif
                                </td>
                                 <td class="text-center">
-                                    <a href="{{ route('creditos.show', $cliente->id) }}" class="btn btn-info btn-sm btn-block-mobile">
-                                        <i class="fa fa-eye"></i> <span class="d-none d-md-inline">Ver Detalle</span>
-                                    </a>
+                                    @php
+                                        $localesCuenta = $cliente->locales_con_cuenta ?? collect();
+                                    @endphp
+
+                                    @if($localesCuenta->count() === 1)
+                                        {{-- Un solo local: enlace directo a esa cuenta --}}
+                                        <a href="{{ route('creditos.show', $cliente->id) }}?local={{ $localesCuenta->first() }}"
+                                           class="btn btn-info btn-sm btn-block-mobile">
+                                            <i class="fa fa-eye"></i> <span class="d-none d-md-inline">Ver Detalle</span>
+                                        </a>
+
+                                    @elseif($localesCuenta->count() > 1)
+                                        {{-- Varios locales: dropdown para elegir la cuenta --}}
+                                        <div class="dropdown">
+                                            <button class="btn btn-info btn-sm dropdown-toggle btn-block-mobile" data-toggle="dropdown">
+                                                <i class="fa fa-eye"></i> <span class="d-none d-md-inline">Ver Detalle</span>
+                                            </button>
+                                            <div class="dropdown-menu">
+                                                @foreach($localesCuenta as $idLoc)
+                                                    @php
+                                                        $nombreLocal = optional($locales->firstWhere('id', $idLoc))->nombre ?? ('Local ' . $idLoc);
+                                                    @endphp
+                                                    <a class="dropdown-item"
+                                                       href="{{ route('creditos.show', $cliente->id) }}?local={{ $idLoc }}">
+                                                        {{ $nombreLocal }}
+                                                    </a>
+                                                @endforeach
+                                            </div>
+                                        </div>
+
+                                    @endif
                                 </td>
                             </tr>
                             @endforeach
@@ -278,6 +326,20 @@ $(document).ready(function() {
 
     // Validación al enviar el formulario general
     $('#formCreditoDirectoGeneral').on('submit', function(e) {
+        // Validación de monto vs disponible (solo informativa, el backend valida de verdad)
+        let monto = parseFloat($('#monto_credito_usd_general').val()) || 0;
+        let disponible = parseFloat($('#info_cliente_disponible_general').text().replace('$', '').replace(/,/g, '')) || 0;
+
+        if (monto > disponible) {
+            e.preventDefault();
+            Swal.fire(
+                'Límite de Crédito Excedido',
+                'El monto solicitado ($' + monto.toFixed(2) + ') excede el disponible ($' + disponible.toFixed(2) + ').',
+                'warning'
+            );
+            return false;
+        }
+
         @cannot('gestionar-creditos-avanzado')
             let pin = $('#pin_autorizacion_directo_general').val();
             if (!pin) {
@@ -286,6 +348,45 @@ $(document).ready(function() {
                 return false;
             }
         @endcannot
+    });
+
+    // Actualizar panel de información al seleccionar cliente
+    $('#cliente_id_general').on('change', function() {
+        let clienteId = $(this).val();
+        let $panel = $('#info_cliente_general');
+
+        if (!clienteId) {
+            $panel.hide();
+            $('#btnGuardarCreditoDirectoGeneral').prop('disabled', false);
+            return;
+        }
+
+        $.get("{{ route('creditos.cliente.resumen', ':id') }}".replace(':id', clienteId), function(res) {
+            if (!res.success) {
+                $panel.hide();
+                return;
+            }
+
+            $('#info_cliente_nombre_general').text(res.cliente.nombre);
+            $('#info_cliente_ident_general').text(res.cliente.identificacion);
+            $('#info_cliente_limite_general').text('$' + Number(res.cliente.limite_credito).toFixed(2));
+            $('#info_cliente_deuda_general').text('$' + Number(res.deuda_total).toFixed(2));
+            $('#info_cliente_favor_general').text('$' + Number(res.saldo_favor).toFixed(2));
+            $('#info_cliente_disponible_general').text('$' + Number(res.disponible).toFixed(2));
+
+            if (res.cliente.credito_bloqueado) {
+                $('#info_cliente_motivo_bloqueo_general').text(res.cliente.motivo_bloqueo ? (' Motivo: ' + res.cliente.motivo_bloqueo) : '');
+                $('#info_cliente_bloqueo_general').show();
+                $('#btnGuardarCreditoDirectoGeneral').prop('disabled', true);
+            } else {
+                $('#info_cliente_bloqueo_general').hide();
+                $('#btnGuardarCreditoDirectoGeneral').prop('disabled', false);
+            }
+
+            $panel.show();
+        }).fail(function() {
+            $panel.hide();
+        });
     });
 });
 </script>

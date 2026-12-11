@@ -1,0 +1,93 @@
+-- 1. abonos_credito
+ALTER TABLE `abonos_credito`
+  ADD COLUMN `id_local` bigint UNSIGNED DEFAULT NULL AFTER `id_cliente`,
+  ADD COLUMN `registrado_en` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP AFTER `updated_at`;
+
+-- 2. auditoria_sistema
+ALTER TABLE `auditoria_sistema`
+  ADD COLUMN `id_cliente` bigint UNSIGNED DEFAULT NULL AFTER `registro_id`,
+  ADD COLUMN `id_local` bigint UNSIGNED DEFAULT NULL AFTER `id_cliente`,
+  ADD KEY `auditoria_id_cliente_idx` (`id_cliente`),
+  ADD KEY `auditoria_id_local_idx` (`id_local`);
+
+-- 3. clientes: columnas e índices
+ALTER TABLE `clientes`
+  ADD COLUMN `user_id` bigint UNSIGNED DEFAULT NULL AFTER `id`,
+  ADD COLUMN `credito_bloqueado` tinyint(1) NOT NULL DEFAULT 0 AFTER `limite_credito`,
+  ADD COLUMN `bloqueado_por` bigint UNSIGNED DEFAULT NULL AFTER `credito_bloqueado`,
+  ADD COLUMN `bloqueado_en` datetime DEFAULT NULL AFTER `bloqueado_por`,
+  ADD COLUMN `motivo_bloqueo` varchar(255) DEFAULT NULL AFTER `bloqueado_en`,
+  ADD UNIQUE KEY `clientes_user_id_unique` (`user_id`),
+  ADD KEY `clientes_bloqueado_por_foreign` (`bloqueado_por`);
+
+-- 4. clientes: llaves foráneas
+ALTER TABLE `clientes`
+  ADD CONSTRAINT `clientes_bloqueado_por_foreign` FOREIGN KEY (`bloqueado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  ADD CONSTRAINT `clientes_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL;
+
+-- 5. creditos
+ALTER TABLE `creditos`
+  ADD COLUMN `id_local` bigint UNSIGNED DEFAULT NULL AFTER `id_cliente`,
+  MODIFY COLUMN `estado` enum('pendiente','pagado','vencido','revalorizado','anticipo','anulado') NOT NULL DEFAULT 'pendiente';
+
+-- 6. credito_intereses
+ALTER TABLE `credito_intereses`
+  ADD COLUMN `id_local` bigint UNSIGNED DEFAULT NULL AFTER `id_credito`;
+
+
+
+
+
+
+
+
+
+
+
+  SELECT table_name, column_name FROM information_schema.columns
+WHERE table_schema = DATABASE() AND (
+  (table_name = 'abonos_credito'    AND column_name IN ('id_local','registrado_en')) OR
+  (table_name = 'auditoria_sistema' AND column_name IN ('id_cliente','id_local')) OR
+  (table_name = 'clientes'          AND column_name IN ('user_id','credito_bloqueado','bloqueado_por','bloqueado_en','motivo_bloqueo')) OR
+  (table_name = 'creditos'          AND column_name = 'id_local') OR
+  (table_name = 'credito_intereses' AND column_name = 'id_local')
+);
+
+
+-- 1. Local de cada crédito (desde su venta). Esperado: 946 filas
+UPDATE creditos c JOIN ventas v ON v.id = c.id_venta
+SET c.id_local = v.id_local
+WHERE c.id_local IS NULL;
+
+-- 2. Local de cada interés (desde su crédito). Esperado: 7 filas
+UPDATE credito_intereses i JOIN creditos c ON c.id = i.id_credito
+SET i.id_local = c.id_local
+WHERE i.id_local IS NULL;
+
+-- 3. Local de cada abono (desde su caja). Esperado: 364 filas
+UPDATE abonos_credito a JOIN cajas ca ON ca.id = a.id_caja
+SET a.id_local = ca.id_local
+WHERE a.id_local IS NULL;
+
+-- 4. Abonos cuyos créditos están en otro local (esperado: 10 filas, ids 1 a 10)
+UPDATE abonos_credito a
+JOIN (
+  SELECT d.id_abono, MIN(c.id_local) AS loc
+  FROM abono_detalles d JOIN creditos c ON c.id = d.id_credito
+  GROUP BY d.id_abono
+  HAVING COUNT(DISTINCT c.id_local) = 1
+) x ON x.id_abono = a.id
+SET a.id_local = x.loc
+WHERE a.id_local <> x.loc;
+
+-- 5. registrado_en = fecha real del abono, solo para los existentes (ids hasta 365)
+UPDATE abonos_credito SET registrado_en = created_at
+WHERE id <= 365 AND created_at IS NOT NULL;
+
+-- 6. Anticipos en formato antiguo (esperado: 3 filas)
+UPDATE creditos SET saldo_pendiente = 0.00
+WHERE estado = 'anticipo' AND saldo_pendiente <> 0;
+
+-- 7. Anticipos vacíos pasan a 'pagado' (esperado: 1 fila, el crédito 1044)
+UPDATE creditos SET estado = 'pagado'
+WHERE estado = 'anticipo' AND COALESCE(saldo_a_favor, 0) <= 0;

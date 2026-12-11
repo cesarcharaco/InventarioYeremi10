@@ -15,7 +15,7 @@
             {{-- CÁLCULO Y VISUALIZACIÓN DE LÍMITE DE CRÉDITO --}}
             @php
                 $limite = $cliente->limite_credito ?? 0; // Cambia 'limite_credito' si tu columna en BD se llama distinto
-                $deudaActual = $resumen['deuda_total'] ?? 0;
+                $deudaActual = $resumen['deuda_global'] ?? 0;
                 $disponible = $limite - $deudaActual;
             @endphp
 
@@ -141,16 +141,46 @@
                     
                     {{-- Grupo de Acciones Operativas Principales (Izquierda) --}}
                     <div class="d-flex flex-wrap align-items-center mb-2 mb-md-0" style="gap: 8px;">
+                        @if($cliente->credito_bloqueado)
+                            <span class="badge badge-danger px-3 py-2" title="Motivo: {{ $cliente->motivo_bloqueo ?? 'N/A' }}">
+                                <i class="fas fa-lock"></i> Crédito Bloqueado
+                            </span>
+
+                            @can('gestionar-creditos-avanzado')
+                                <button type="button" class="btn btn-success font-weight-bold shadow-sm"
+                                        onclick="confirmarDesbloqueo({{ $cliente->id }})">
+                                    <i class="fas fa-lock-open mr-1"></i> Desbloquear
+                                </button>
+                            @endcan
+                        @else
+                            @can('gestionar-creditos-avanzado')
+                                <button type="button" class="btn btn-danger font-weight-bold shadow-sm"
+                                        onclick="confirmarBloqueo({{ $cliente->id }})">
+                                    <i class="fas fa-lock mr-1"></i> Bloquear crédito
+                                </button>
+                            @endcan
+                        @endif
+
                         <button class="btn btn-success font-weight-bold shadow-sm" onclick="abrirModalAbono({{ $cliente->toJson() }})">
                             <i class="fa fa-plus-circle mr-1"></i> Registrar Abono
                         </button>
 
-                        <button type="button" class="btn btn-primary font-weight-bold shadow-sm" onclick="abrirModalCreditoDirecto({{ $cliente->id }})">
-                            <i class="fa fa-cart-plus mr-1"></i> Crédito Directo
-                        </button>
+                        @if($cliente->credito_bloqueado)
+                            <span class="d-inline-block" tabindex="0" data-toggle="tooltip"
+                                  title="Crédito bloqueado{{ $cliente->motivo_bloqueo ? ': ' . $cliente->motivo_bloqueo : '' }}">
+                                <button type="button" class="btn btn-primary font-weight-bold shadow-sm" disabled style="pointer-events: none;">
+                                    <i class="fa fa-cart-plus mr-1"></i> Crédito Directo
+                                </button>
+                            </span>
+                        @else
+                            <button type="button" class="btn btn-primary font-weight-bold shadow-sm"
+                                    onclick="abrirModalCreditoDirecto({{ $cliente->id }}, {{ $local }})">
+                                <i class="fa fa-cart-plus mr-1"></i> Crédito Directo
+                            </button>
+                        @endif
 
                         @if(auth()->user()->esAdmin())
-                            <button class="btn btn-warning font-weight-bold text-white shadow-sm" onclick="abrirModalInteres({{ $cliente->toJson() }})" title="Indexar a todos los créditos pendientes">
+                            <button class="btn btn-warning font-weight-bold text-dark shadow-sm" onclick="abrirModalInteres({{ $cliente->toJson() }})" title="Indexar los créditos pendientes de esta cuenta">
                                 <i class="fa fa-line-chart mr-1"></i> Indexar
                             </button>
                         @endif
@@ -158,15 +188,15 @@
 
                     {{-- Grupo de Reportes, Historiales y Búsqueda Avanzada (Derecha) --}}
                     <div class="d-flex flex-wrap align-items-center" style="gap: 8px;">
-                        <a href="{{ route('creditos.productos', $cliente->id) }}" class="btn btn-outline-info font-weight-bold shadow-sm">
+                        <!-- <a href="{{ route('creditos.productos', $cliente->id) }}" class="btn btn-outline-info font-weight-bold shadow-sm">
                             <i class="fa fa-list-ul mr-1"></i> Productos
-                        </a>
+                        </a> -->
 
                         <button type="button" class="btn btn-outline-secondary font-weight-bold shadow-sm" data-toggle="modal" data-target="#modalHistorialFechas" title="Buscar registros anteriores y pagados">
                             <i class="fa fa-calendar-alt mr-1"></i> Historial por Fecha
                         </button>
 
-                        <a href="{{ route('creditos.pdf_estado_cuenta', $cliente->id) }}" class="btn btn-outline-dark font-weight-bold shadow-sm" target="_blank" title="Imprimir Estado de Cuenta PDF">
+                        <a href="{{ route('creditos.pdf_estado_cuenta', ['cliente_id' => $cliente->id, 'local' => $local]) }}" class="btn btn-outline-dark font-weight-bold shadow-sm" target="_blank" title="Imprimir Estado de Cuenta PDF">
                             <i class="fa fa-file-pdf mr-1"></i> Imprimir
                         </a>
                     </div>
@@ -182,16 +212,19 @@
         <div class="col-lg-3 col-md-4 mb-4">
             <div class="tile p-0 shadow-sm">
                 <div class="bg-dark text-white p-3 rounded-top">
-                    <span class="font-weight-bold"><i class="fa fa-calculator"></i> Desglose Global</span>
+                    <span class="font-weight-bold"><i class="fa fa-calculator"></i> Desglose de la Cuenta (Local {{ $local }})</span>
                 </div>
                 <ul class="list-group list-group-flush">
                     <li class="list-group-item d-flex justify-content-between align-items-center py-3">
                         <span class="text-muted small">Monto Original</span>
                         <span class="font-weight-bold" style="font-variant-numeric: tabular-nums;">{{ number_format($resumen['monto_inicial'], 2) }}$</span>
                     </li>
-                    <li class="list-group-item d-flex justify-content-between align-items-center py-3">
-                        <span class="text-muted small">Intereses (Indexación)</span>
-                        <span class="font-weight-bold text-warning" style="font-variant-numeric: tabular-nums;">+ {{ number_format($resumen['total_intereses'], 2) }}$</span>
+                    <li class="list-group-item d-flex justify-content-between align-items-center py-3"
+                        style="background-color: #ffedd5; border-left: 4px solid #c2410c;">
+                        <span class="small" style="color: #7c4a03;">Intereses (Indexación)</span>
+                        <span class="font-weight-bold" style="color: #7c4a03; font-variant-numeric: tabular-nums;">
+                            + {{ number_format($resumen['total_intereses'], 2) }}$
+                        </span>
                     </li>
                     <li class="list-group-item d-flex justify-content-between align-items-center py-3">
                         <span class="text-muted small">Total Abonado</span>
@@ -329,16 +362,15 @@
 
                                        {{-- 7. Acciones --}}
                                        <td class="text-center">
-                                           <button type="button" 
-                                                   class="btn btn-danger btn-sm btn-modal-eliminar-nuevo" 
-                                                   data-id="{{ $credito->id }}"
-                                                   data-codigo="{{ $esAnticipo ? 'ANT-' . $credito->id : ($credito->venta->codigo_factura ?? 'CRD-' . $credito->id) }}"
-                                                   data-monto="{{ number_format($credito->monto_inicial, 2) }}"
-                                                   data-saldo="{{ number_format($credito->saldo_pendiente, 2) }}"
-                                                   data-tieneproductos="{{ ($credito->venta && $credito->venta->detalles->isNotEmpty()) ? '1' : '0' }}"
-                                                   title="Eliminar Crédito/Anticipo-{{ $credito->id }}">
-                                               <i class="fas fa-trash-alt"></i>
-                                           </button>
+                                           @if($esAnticipo)
+                                               <span class="badge badge-light border text-muted">Anticipo</span>
+                                           @elseif($credito->estado === 'anulado')
+                                               <span class="badge badge-light border text-muted">Anulado</span>
+                                           @else
+                                               <button type="button" class="btn btn-danger btn-sm btn-modal-eliminar-nuevo" ...mismos atributos...>
+                                                   <i class="fas fa-trash-alt"></i>
+                                               </button>
+                                           @endif
                                        </td>
                                    </tr>
                                    @empty
@@ -371,6 +403,7 @@
                                     @foreach($historialAbonos as $abono)
                                     @php
                                         $esReembolso = $abono->monto_total_usd < 0;
+                                        $esInterno   = $abono->esInterno();
                                     @endphp
                                     <tr style="{{ $abono->estado === 'Anulado' ? 'opacity: 0.6; text-decoration: line-through;' : '' }}" class="{{ $esReembolso ? 'table-warning' : '' }}">
                                         <td class="small text-nowrap" data-order="{{ $abono->created_at->timestamp }}">
@@ -403,6 +436,7 @@
                                                 @if($esReembolso)
                                                     <small class="badge badge-warning text-dark"><i class="fas fa-undo"></i> Reembolso / Devolución</small>
                                                 @endif
+                                                @if($esInterno)<small class="badge badge-secondary">Interno (cruce / ajuste)</small>@endif
                                             </div>
                                         </td>
                                         {{-- Se obtiene explícitamente el valor de la columna de texto de la base de datos --}}
@@ -415,25 +449,28 @@
                                         @canany(['editar-abono', 'anular-abono'])
                                         <td class="text-center">
                                         @can('editar-abono')
-                                            @if($abono->estado === 'Realizado' && !$esReembolso)
+                                            @if($abono->estado === 'Realizado' && !$esReembolso && !$esInterno)
                                                 <button type="button"
                                                         class="btn btn-sm btn-outline-primary"
                                                         onclick="editarAbono({{ $abono->id }})"
                                                         title="Editar Abono">
                                                     <i class="fa fa-edit"></i>
                                                 </button>
+                                                
                                             @endif
                                         @endcan
                                         @can('anular-abono')
                                         
-                                            @if($abono->estado === 'Realizado' && !$esReembolso)
+                                            @if($abono->estado === 'Realizado' && !$esReembolso && !$esInterno)
                                                 <button type="button"
                                                         class="btn btn-sm btn-outline-danger"
                                                         onclick="confirmarAnulacion('{{ route('abonos.anular', $abono->id) }}', '{{ number_format($abono->monto_total_usd, 2) }}')"
                                                         title="Anular Abono">
                                                     <i class="fa fa-ban"></i>
                                                 </button>
+                                                
                                             @endif
+
                                         @endcan
                                         </td>
                                         @endcanany
@@ -515,6 +552,8 @@
 
 @section('scripts')
 <script>
+
+    const ESTADOS_DEUDA = ['pendiente', 'vencido', 'revalorizado'];
     // =========================================================================
     // ZONA 1: FUNCIONES GLOBALES (FUERA DE READY)
     // Se invocan directamente desde atributos HTML (onclick, onchange, etc.)
@@ -527,7 +566,7 @@
         $('.input-desglose').removeClass('is-invalid');
 
         let creditosPendientes = cliente.creditos
-            ? cliente.creditos.filter(c => c.estado === 'pendiente' && parseFloat(c.saldo_pendiente) > 0)
+            ? cliente.creditos.filter(c => ESTADOS_DEUDA.includes(c.estado) && parseFloat(c.saldo_pendiente) > 0)
             : [];
 
         if (creditosPendientes.length === 0) {
@@ -568,7 +607,7 @@
 
     function abrirModalInteres(cliente) {
         let creditosPendientes = cliente.creditos
-            ? cliente.creditos.filter(c => c.estado === 'pendiente')
+            ? cliente.creditos.filter(c => ESTADOS_DEUDA.includes(c.estado) && parseFloat(c.saldo_pendiente) > 0)
             : [];
         let saldoTotal = creditosPendientes.reduce((sum, c) => sum + parseFloat(c.saldo_pendiente), 0);
 
@@ -600,6 +639,7 @@
             }
         });
     }
+
 
     function confirmarAnulacionInteres(url, monto) {
         if (typeof Swal === 'undefined') {
@@ -652,8 +692,18 @@
         });
     }
 
-    function abrirModalCreditoDirecto(clienteId) {
+    function abrirModalCreditoDirecto(clienteId, local) {
         $('#formCreditoDirecto')[0].reset();
+        $('#formCreditoDirecto').attr('action',
+            "{{ route('creditos.directo.store', ':cliente') }}".replace(':cliente', clienteId)
+        );
+        // Enviar el local de la cuenta actual (para que resolverLocal lo use en el servidor)
+        let inputLocal = $('#formCreditoDirecto input[name="id_local"]');
+        if (inputLocal.length === 0) {
+            $('#formCreditoDirecto').append('<input type="hidden" name="id_local" value="' + local + '">');
+        } else {
+            inputLocal.val(local);
+        }
         $('#pin_autorizacion_directo').val('');
 
         @cannot('gestionar-creditos-avanzado')
@@ -1158,6 +1208,48 @@
             $('#calc_usd, #calc_bs, #edit_calc_usd, #edit_calc_bs').val('');
         });
 
+        
     }); // fin de $(document).ready()
+        function confirmarBloqueo(clienteId) {
+            Swal.fire({
+                title: '¿Bloquear crédito?',
+                html: 'Ingresa el motivo del bloqueo (obligatorio):',
+                icon: 'warning',
+                input: 'text',
+                inputPlaceholder: 'Ej: Mora prolongada, deuda vencida...',
+                showCancelButton: true,
+                confirmButtonColor: '#d33',
+                confirmButtonText: 'Sí, bloquear'
+            }).then((result) => {
+                if (result.isConfirmed && result.value) {
+                    enviarFormularioBloqueo(`{{ route('creditos.bloquear', ':id') }}`.replace(':id', clienteId), result.value);
+                }
+            });
+        }
+
+        function confirmarDesbloqueo(clienteId) {
+            Swal.fire({
+                title: '¿Desbloquear crédito?',
+                html: 'Ingresa el motivo del desbloqueo (obligatorio):',
+                icon: 'info',
+                input: 'text',
+                inputPlaceholder: 'Ej: Puso al día, acuerdo de pago...',
+                showCancelButton: true,
+                confirmButtonColor: '#28a745',
+                confirmButtonText: 'Sí, desbloquear'
+            }).then((result) => {
+                if (result.isConfirmed && result.value) {
+                    enviarFormularioBloqueo(`{{ route('creditos.desbloquear', ':id') }}`.replace(':id', clienteId), result.value);
+                }
+            });
+        }
+
+        function enviarFormularioBloqueo(url, motivo) {
+            let form = $('<form>', { method: 'POST', action: url });
+            form.append($('<input>', { type: 'hidden', name: '_token', value: '{{ csrf_token() }}' }));
+            form.append($('<input>', { type: 'hidden', name: 'motivo', value: motivo }));
+            $('body').append(form);
+            form.submit();
+        }
 </script>
 @endsection

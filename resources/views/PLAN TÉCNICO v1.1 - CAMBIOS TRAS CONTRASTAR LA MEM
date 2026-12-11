@@ -1,0 +1,48 @@
+PLAN TÉCNICO v1.1 - CAMBIOS TRAS CONTRASTAR LA MEMORIA (C1 a C58) - 30-nov-2026
+Se suma al Plan v1.1 de créditos. Fuente: memoria principal y adendas 1 a 7 de la memoria, más lo ya decidido en este chat.
+
+1. CRITERIOS DE LA MEMORIA Y SU ESTADO
+Cubiertos por el plan v1.1: C1 (cuenta por cliente y local, M2), C2 (FIFO por local), C3 (anticipo por cuenta, uno solo), C4 (último abono y crédito por cuenta), C5 (límite global, 0 = sin crédito), C6 (bloqueo global), C9 (lecturas por local), C10 (indexación por local), C13 (saldo a favor por local; clientes.saldo_a_favor solo informativo), C14 (cliente global), C22 (caja activa única), C23 (fecha del abono, ver sección 2), C25 y C36 (Gates y can:), C26 (quién fija el límite), C43, C46, C47, C48, C50, C51, C54, C55, C56.
+Fuera de alcance por decisión del usuario: C7, C8, C28 a C33, C37 a C42, C45, C53, C57 (POS, PIN, cajas, reembolsos). Cerrados: C27 (0 = sin crédito), C44 (el middleware existe; el Kernel real fue verificado por el usuario), C58 (el volcado es el del servidor; numero_control se ignora sin error), C16, C17, C21 (reembolsos diferidos; C17 se cubre con el Gate de anularInteres).
+Diferidos con el POS: C12 (anular venta con crédito: usa el estado 'anulado' que no existe en el ENUM; no se toca ahora).
+
+2. AGREGADOS AL PLAN (nuevos o más precisos)
+N1 (C18) Abonos internos: los abonos generados al cruzar saldo a favor con un crédito nuevo (desglose de pagos en 0, por ejemplo abonos 284 y 318) no se pueden editar ni anular a mano y NO cuentan como "último abono" de la cuenta. Regla: desglose total = 0 -> abono interno. Se reconoce por la suma de pago_* = 0.
+N2 (C23, H1) La fecha elegida al registrar un abono se respeta: created_at del abono y de su detalle = fecha elegida (se agregan a fillable o se asignan por propiedad) y registrado_en guarda la hora real. La fecha no puede ser futura. Se verifica con una prueba (abono con fecha pasada).
+N3 (C19) El accessor Credito::getEstadoAttribute ('anticipo' por saldo negativo o saldo_a_favor > 0, 'pagado' si saldo = 0) hace que PHP y SQL vean estados distintos. Con la regla nueva (el excedente al anular una indexación pasa a anticipo) ya no queda un crédito 'pagado' con saldo a favor. Se usa el estado guardado en la base como única fuente en el código nuevo y el accessor se retira en la fase de limpieza, con revisión de usos.
+N4 (C20, C15) ClienteController::update y storeAjax: dejar de usar $request->all(); permitir solo campos validados (nombre, alias, teléfono, dirección, identificación); limite_credito y el bloqueo solo para admin y encargado; saldo_a_favor, activo e id_local no editables desde el formulario. ClienteController::destroy: solo admin y solo sin historial de crédito.
+N5 (C11) Notificaciones de abonos, créditos e indexaciones: solo a admin y a los encargados del local de la operación (users_has_local activo), no a todos los encargados.
+N6 (memoria sección 10) cobranzaAlertas y pdfNotificacionCobranza: filtrar users_has_local por status 'Activo' (hoy incluye 'Suspendido', caso del admin 1 con el local 5) y trabajar por local.
+N7 (C34, C42) Quitar las llamadas $credito->venta->update(['estado_pago' => ...]): la columna no existe en ventas (confirmado en el volcado), son cambios sin efecto.
+N8 (C46) Estado de cuenta, productos, PDF e historial: por local, sin netear saldo a favor entre locales, sin filas de reembolso negativo, y el emisor del documento = el local de la cuenta (no Local::first()).
+N9 Mora: se muestra una advertencia por antigüedad (tramos de 15, 20 y 30 días, como cobranzaAlertas) en la cuenta del local; el bloqueo sigue siendo manual con motivo (sin bloqueo automático).
+N10 (C49, opcional) Anular abono: motivo (texto) y registro en auditoría. Decidir si se hace en esta etapa.
+N11 (A1 de la adenda 2) Inventario antes de programar: buscar en el código llamadas que no pasan por el modelo (update por query builder, DB::table, increment y decrement) sobre las tablas del módulo, para que queden auditadas.
+
+3. CONFLICTOS ENTRE DOCUMENTOS (resueltos por la decisión más reciente)
+Memoria sección 3: "sin visibilidad de deuda en otros locales para vendedores". Reemplazado por S5: el no admin ve de otros locales solo el total de deuda global y el disponible.
+
+Memoria sección 1 y 3: el admin ve "todos" consolidado. Reemplazado: el admin ve una cuenta por local, sin sumar (decisión del usuario). Pendiente: ¿indexar a "todos los locales" a la vez? Propuesta: no; un local por vez.
+
+Memoria adenda 1, sección A: "0 = sin tope" con PIN en servidor como condición. Reemplazado: 0 = sin crédito (adenda 4 de la memoria), sin condición de PIN.
+
+Memoria sección 5: la regla B por clientes.id_local. Reemplazada: el local de la cuenta es el de la venta/caja; los datos ya están coherentes (volcado del 30-nov).
+
+4. DECISIONES PEDIDAS
+D14 ¿Indexar a todos los locales a la vez (un registro por local) o un local por vez? Propuesta: un local por vez.
+D15 N1: abonos internos no editables y fuera de "último abono". Propuesta: sí.
+D16 N2: respetar la fecha elegida en el abono (sin fechas futuras) y guardar la hora real en registrado_en. Propuesta: sí.
+D17 N10: motivo obligatorio al anular un abono. Propuesta: sí, texto corto, queda en auditoría.
+
+5. INSUMOS PASO A PASO
+CreditoService (anularIndexacion y utilidades). 2) Modelos Cliente, Credito, AbonoCredito, AbonoDetalle, CreditoInteres, Caja, User. 3) routes/web.php y AuthServiceProvider. 4) Modales y creditos/show (cuando lleguen las pruebas de la Entrega B).
+Búsqueda sugerida en el servidor (N11):
+grep -rnE "saldo_a_favor|limite_credito" app resources routes --include=*.php
+grep -rnE "DB::table
+′
+(creditos∣abonoscredito∣abonodetalles∣creditointereses∣clientes)′′(creditos ∣abonos credito ∣ abono detalles ∣ credito intereses ∣clientes) ′ " app --include=*.php
+grep -rnE "(Credito|AbonoCredito|AbonoDetalle|CreditoInteres|Cliente)::(where|whereIn)
+.
+∗
+.∗->(update|delete|increment|decrement)" app --include=*.php
+

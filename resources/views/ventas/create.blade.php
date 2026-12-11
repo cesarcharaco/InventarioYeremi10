@@ -62,6 +62,7 @@
         <input type="hidden" id="tasa_referencial" value="{{ $tasa_bcv ?? 1 }}">
         {{-- PUNTO 5: Campo oculto para el PIN de autorización --}}
         <input type="hidden" name="pin_autorizacion" id="pin_autorizacion">
+        <input type="hidden" name="monto_excedente" id="monto_excedente_hidden" value="0">
         <input type="hidden" name="id_caja" id="id_caja" value="{{$caja->id}} ">
         <div class="row">
             <div class="col-md-12">
@@ -91,7 +92,7 @@
                                             {{-- PUNTO 1: Data-deuda agregado --}}
                                             <option value="{{ $cliente->id }}" 
                                                 data-limite="{{ $cliente->limite_credito }}"
-                                                data-deuda="{{ $cliente->saldo_pendiente ?? 0 }}">
+                                                data-deuda="{{ $cliente->saldo_pendiente_total ?? 0 }}">
                                                 {{ $cliente->nombre }} ({{ $cliente->identificacion }}){{ !empty($cliente->alias) ? ' - Alias: ' . $cliente->alias : '' }}
                                             </option>
                                         @endforeach
@@ -324,12 +325,11 @@
                             <div class="custom-control custom-checkbox">
                                 <input type="checkbox" class="custom-control-input" id="pago_excedente_abono" name="pago_excedente_abono">
                                 <label class="custom-control-label font-weight-bold text-info" for="pago_excedente_abono">
-                                    <i class="fa fa-hand-holding-usd"></i> 
-                                    ¿Desea abonar el excedente a la deuda del cliente?
+                                    <i class="fa fa-hand-holding-usd"></i> ¿Registrar el excedente a favor del cliente?
                                 </label>
                             </div>
                             <small class="form-text text-muted">
-                                El excedente de $<span id="monto_a_abonar">0.00</span> se aplicará como abono.
+                                El excedente de $<span id="monto_a_abonar">0.00</span> <span id="destino_excedente"></span>
                             </small>
                         </div>
 
@@ -521,7 +521,7 @@
                     
                     <div class="form-group">
                         <label>Identificación (Cédula/RIF)</label>
-                        <input type="text" name="identificacion" class="form-control" required placeholder="V-12345678" maxlength="9">
+                        <input type="text" name="identificacion" class="form-control" required placeholder="V-12345678" maxlength="10">
                     </div>
                     <div class="form-group">
                         <label>Nombre Completo / Razón Social</label>
@@ -535,10 +535,12 @@
                         <label>Teléfono (Opcional)</label>
                         <input type="text" name="telefono" class="form-control" placeholder="0412-1234567">
                     </div>
+                    @can('gestionar-creditos-avanzado')
                     <div class="form-group">
                         <label>Límite de Crédito ($)</label>
-                        <input type="number" step="0.01" name="limite_credito" class="form-control" value="1000">
+                        <input type="number" step="0.01" min="0" name="limite_credito" class="form-control" value="1000">
                     </div>
+                    @endcan
                 </div>
                 <div class="modal-footer">
                     <button type="submit" class="btn btn-primary" id="btnGuardarCliente">
@@ -851,8 +853,7 @@ $(document).ready(function() {
     // ==========================================================
     function actualizarCalculoPagos() {
         let totalFacturaUSD = parseFloat($('#total_hidden').val()) || 0;
-        
-        // Modo Presupuesto: no validar faltantes
+
         if ($('#switchPresupuesto').is(':checked')) {
             $('#btn-finalizar')
                 .prop('disabled', totalFacturaUSD <= 0)
@@ -868,7 +869,7 @@ $(document).ready(function() {
         let pBsEfec = parseFloat($('input[name="pago_bs_efectivo"]').val()) || 0;
         let pBsPunto = parseFloat($('input[name="pago_punto_bs"]').val()) || 0;
         let pBsPM = parseFloat($('input[name="pago_pagomovil_bs"]').val()) || 0;
-        
+
         let totalBsPagado = pBsEfec + pBsPunto + pBsPM;
         let totalUSDPagado = pUSD + pZelle;
 
@@ -882,16 +883,19 @@ $(document).ready(function() {
         let checkboxAbono = $('#pago_excedente_abono');
         let deudaCliente = parseFloat($('#id_cliente option:selected').data('deuda')) || 0;
         let esCredito = $('#switchCredito').is(':checked');
-        
-        // Reset visual
+
+        // Reset visual y de campos enviados al servidor
         $('#display_restante_usd').removeClass('text-warning text-success text-danger');
         $('#display_restante_bs').removeClass('text-warning text-success text-danger');
         $('#contenedor_excedente').hide();
         $('#seccion_abono_excedente').hide();
         $('#alerta-exceso').remove();
+        $('#monto_excedente_hidden').val('0');
+        $('#monto_credito_usd').val('0');
+        $('#label_monto_credito').text('0.00');
 
         let restanteUSD, restanteBs;
-        
+
         if (esInputBs) {
             let totalBsEquivalentePagado = totalBsPagado + (totalUSDPagado * TASA);
             restanteBs = totalFacturaBs - totalBsEquivalentePagado;
@@ -912,10 +916,9 @@ $(document).ready(function() {
 
         if (diffUSD > 0.01 || diffBs > 0.01) {
             // FALTANTE
-            $('#seccion_abono_excedente').hide();
             $('#display_restante_usd').text(`$ ${Math.abs(restanteUSD).toFixed(2)}`).addClass('text-danger');
             $('#display_restante_bs').text(`${Math.abs(restanteBs).toFixed(2)} Bs`).addClass('text-danger');
-            
+
             if (esCredito) {
                 $('#monto_credito_usd').val(restanteUSD.toFixed(2));
                 $('#label_monto_credito').text(restanteUSD.toFixed(2));
@@ -927,33 +930,32 @@ $(document).ready(function() {
         } else if (diffUSD < -0.01 || diffBs < -0.01) {
             // EXCESO
             let excesoUSD = Math.abs(restanteUSD);
-            $('#display_restante_usd').text("$ 0.00").removeClass('text-danger');
-            $('#display_restante_bs').text("0.00 Bs").removeClass('text-danger');
+            $('#display_restante_usd').text('$ 0.00').removeClass('text-danger');
+            $('#display_restante_bs').text('0.00 Bs').removeClass('text-danger');
             $('#contenedor_excedente').show();
             $('#display_excedente_usd').text(`$ ${excesoUSD.toFixed(2)}`);
-            if ($('#monto_excedente_hidden').length === 0) {
-                $('#venta-form').append(`<input type="hidden" name="monto_excedente" id="monto_excedente_hidden">`);
-            }
-            if (deudaCliente > 0) {
-                if (excesoUSD > deudaCliente) {
-                    $('#seccion_abono_excedente').hide();
-                    $('#btn-finalizar').prop('disabled', true).html('<i class="fa fa-ban"></i> EXCEDENTE SOBRE DEUDA');
-                    Swal.fire({
-                        icon: 'warning', title: 'Excedente inválido',
-                        text: `El excedente ($${excesoUSD.toFixed(2)}) supera la deuda ($${deudaCliente.toFixed(2)})`,
-                        toast: true, position: 'top-end', showConfirmButton: false, timer: 3000
-                    });
-                } else {
-                    $('#seccion_abono_excedente').fadeIn();
-                    $('#monto_a_abonar').text(excesoUSD.toFixed(2));
-                    if (checkboxAbono.is(':checked')) {
-                        $('#btn-finalizar').prop('disabled', false).html('<i class="fa fa-check-circle"></i> FINALIZAR (+ ABONO)');
-                    } else {
-                        $('#btn-finalizar').prop('disabled', true).html('<i class="fa fa-hand-paper"></i> ¿ES ABONO?');
-                    }
-                }
+
+            // El excedente solo puede salir de efectivo, punto y pago móvil con referencia (no de Zelle)
+            let refPM = ($('#referencia_pagomovil').val() || '').trim() !== '';
+            let repartible = pUSD + (pBsEfec + pBsPunto + (refPM ? pBsPM : 0)) / TASA;
+
+            if (esCredito) {
+                $('#btn-finalizar').prop('disabled', true).html('<i class="fa fa-exclamation-triangle"></i> EXCESO EN CRÉDITO');
+            } else if (excesoUSD > repartible + 0.01) {
+                $('#btn-finalizar').prop('disabled', true).html('<i class="fa fa-ban"></i> EXCEDENTE SOLO EN ZELLE / SIN REFERENCIA');
             } else {
-                $('#btn-finalizar').prop('disabled', true).html('<i class="fa fa-exclamation-triangle"></i> EXCESO');
+                $('#seccion_abono_excedente').fadeIn();
+                $('#monto_a_abonar').text(excesoUSD.toFixed(2));
+                $('#destino_excedente').text(deudaCliente > 0
+                    ? `se aplicará primero a su deuda en este local ($${deudaCliente.toFixed(2)}) y el resto quedará como saldo a favor.`
+                    : 'quedará como saldo a favor del cliente en este local.');
+
+                if (checkboxAbono.is(':checked')) {
+                    $('#monto_excedente_hidden').val(excesoUSD.toFixed(2));
+                    $('#btn-finalizar').prop('disabled', false).html('<i class="fa fa-check-circle"></i> FINALIZAR (+ EXCEDENTE)');
+                } else {
+                    $('#btn-finalizar').prop('disabled', true).html('<i class="fa fa-hand-paper"></i> ¿REGISTRAR EXCEDENTE?');
+                }
             }
 
         } else {
@@ -963,10 +965,11 @@ $(document).ready(function() {
             $('#btn-finalizar').prop('disabled', false).html('<i class="fa fa-check-circle"></i> FINALIZAR VENTA');
         }
 
+        // El HTML tiene #info_deuda_cliente (el JS anterior apuntaba a #aviso_deuda_cliente, que no existe)
         if (deudaCliente > 0) {
-            $('#aviso_deuda_cliente').html(`<i class="fa fa-info-circle"></i> Deuda pendiente: $${deudaCliente.toFixed(2)}`).show();
+            $('#info_deuda_cliente').html(`<i class="fa fa-info-circle"></i> Deuda pendiente en este local: $${deudaCliente.toFixed(2)}`);
         } else {
-            $('#aviso_deuda_cliente').hide();
+            $('#info_deuda_cliente').empty();
         }
     }
 
@@ -1055,9 +1058,9 @@ $(document).ready(function() {
     $('#id_cliente').on('change', function() {
         let limite = $('option:selected', this).data('limite') || 0;
         let deuda = $('option:selected', this).data('deuda') || 0;
-        
+
         $('#cliente_limite').text(parseFloat(limite).toFixed(2));
-        
+
         if (deuda > 0) {
             $('#cliente_deuda').text(parseFloat(deuda).toFixed(2));
             $('#cliente_deuda_container').show();
@@ -1065,9 +1068,7 @@ $(document).ready(function() {
             $('#cliente_deuda_container').hide();
         }
         $('#info_cliente').show();
-    });
 
-    $(document).on('change', '#pago_excedente_abono', function() {
         actualizarCalculoPagos();
     });
 
@@ -1336,42 +1337,120 @@ $(document).ready(function() {
         document.getElementById('venta-form').submit();
     });
 
+    // Verificar si la cédula ya existe al salir del campo
+    $('input[name="identificacion"]').on('blur', function() {
+        let cedula = $(this).val().trim();
+        if (!cedula || cedula === 'V-') return;
+
+        $.get("{{ route('clientes.verificarCedula') }}", { identificacion: cedula }, function(res) {
+            if (res.existe) {
+                Swal.fire({
+                    title: 'Cliente ya registrado',
+                    html: 'Ya existe un cliente con esta cédula:<br><strong>' + res.cliente.nombre + ' (' + res.cliente.identificacion + ')</strong>',
+                    icon: 'warning',
+                    showCancelButton: true,
+                    confirmButtonText: 'Usar este cliente',
+                    cancelButtonText: 'Cancelar'
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        // Seleccionar (o crear) la opción en el select de clientes del POS
+                        let $select = $('#id_cliente');
+                        let $opt = $select.find('option[value="' + res.cliente.id + '"]');
+                        if ($opt.length === 0) {
+                            $opt = new Option(
+                                res.cliente.nombre + ' (' + res.cliente.identificacion + ')',
+                                res.cliente.id, true, true
+                            );
+                            $select.append($opt);
+                        } else {
+                            $select.val(res.cliente.id);
+                        }
+                        $($opt).attr('data-limite', res.cliente.limite_credito)
+                               .attr('data-deuda', res.cliente.saldo_pendiente);
+                        $select.trigger('change');
+                        $('#modalClienteRapido').modal('hide');
+                        $('#formClienteRapido')[0].reset();
+                    }
+                });
+            }
+        });
+    });
+    
     // ==========================================================
     // 13. CLIENTE RÁPIDO (Modal)
     // ==========================================================
     $('#formClienteRapido').on('submit', function(e) {
         e.preventDefault();
-        let btn = $('#btnGuardarCliente');
-        btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Guardando...');
 
-        $.ajax({
-            url: "{{ route('clientes.store_ajax') }}",
-            method: "POST",
-            data: $(this).serialize(),
-            headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') },
-            success: function(response) {
-                if (response.success) {
-                    let newOption = new Option(
-                        `${response.cliente.nombre} (${response.cliente.identificacion})`, 
-                        response.cliente.id, true, true
-                    );
-                    $(newOption).attr('data-limite', response.cliente.limite_credito).attr('data-deuda', 0);
-                    $('#id_cliente').append(newOption).trigger('change');
-                    $('#modalClienteRapido').modal('hide');
-                    $('#formClienteRapido')[0].reset();
-                    Swal.fire('¡Éxito!', 'Cliente registrado y seleccionado.', 'success');
-                }
-            },
-            error: function(xhr) {
-                let msgs = [];
-                if (xhr.status === 422 && xhr.responseJSON?.errors) {
-                    Object.values(xhr.responseJSON.errors).forEach(arr => msgs.push(...arr));
-                    Swal.fire('Errores de validación', msgs.join('<br>'), 'error');
-                } else {
-                    Swal.fire('Error', xhr.responseJSON?.message || 'Error al registrar cliente.', 'error');
-                }
-            },
-            complete: () => btn.prop('disabled', false).html('<i class="fa fa-save"></i> Guardar Cliente')
+        let $form = $(this); // ← CAPTURA el formulario AQUÍ
+        let cedula = $('input[name="identificacion"]').val().trim();
+
+        // Verificación previa: si la cédula ya existe, ofrecer usar el cliente existente
+        $.get("{{ route('clientes.verificarCedula') }}", { identificacion: cedula }, function(res) {
+            if (res.existe) {
+                Swal.fire({
+                    title: 'Cliente ya registrado',
+                    html: 'Ya existe un cliente con esta cédula:<br><strong>' + res.cliente.nombre + ' (' + res.cliente.identificacion + ')</strong>',
+                    icon: 'warning',
+                    showCancelButton: true,
+                    confirmButtonText: 'Usar este cliente',
+                    cancelButtonText: 'Cancelar'
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        let $select = $('#id_cliente');
+                        let $opt = $select.find('option[value="' + res.cliente.id + '"]');
+                        if ($opt.length === 0) {
+                            $opt = new Option(
+                                res.cliente.nombre + ' (' + res.cliente.identificacion + ')',
+                                res.cliente.id, true, true
+                            );
+                            $select.append($opt);
+                        } else {
+                            $select.val(res.cliente.id);
+                        }
+                        $($opt).attr('data-limite', res.cliente.limite_credito)
+                               .attr('data-deuda', res.cliente.saldo_pendiente);
+                        $select.trigger('change');
+                        $('#modalClienteRapido').modal('hide');
+                        $('#formClienteRapido')[0].reset();
+                    }
+                });
+                return; // No continúa con la creación
+            }
+
+            // Si no existe, continúa con el flujo normal de creación
+            let btn = $('#btnGuardarCliente');
+            btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Guardando...');
+
+            $.ajax({
+                url: "{{ route('clientes.store_ajax') }}",
+                method: "POST",
+                data: $form.serialize(), // ← USA $form, no $(this)
+                headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') },
+                success: function(response) {
+                    if (response.success) {
+                        let newOption = new Option(
+                            `${response.cliente.nombre} (${response.cliente.identificacion})`, 
+                            response.cliente.id, true, true
+                        );
+                        $(newOption).attr('data-limite', response.cliente.limite_credito).attr('data-deuda', 0);
+                        $('#id_cliente').append(newOption).trigger('change');
+                        $('#modalClienteRapido').modal('hide');
+                        $('#formClienteRapido')[0].reset();
+                        Swal.fire('¡Éxito!', 'Cliente registrado y seleccionado.', 'success');
+                    }
+                },
+                error: function(xhr) {
+                    let msgs = [];
+                    if (xhr.status === 422 && xhr.responseJSON?.errors) {
+                        Object.values(xhr.responseJSON.errors).forEach(arr => msgs.push(...arr));
+                        Swal.fire('Errores de validación', msgs.join('<br>'), 'error');
+                    } else {
+                        Swal.fire('Error: No está Autorizado para esta acción' || 'Error al registrar cliente.', 'error');
+                    }
+                },
+                complete: () => btn.prop('disabled', false).html('<i class="fa fa-save"></i> Guardar Cliente')
+            });
         });
     });
 

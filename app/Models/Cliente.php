@@ -25,7 +25,12 @@ class Cliente extends Model
         'limite_credito',
         'id_local',
         'activo',
-        'saldo_a_favor'
+        'saldo_a_favor',
+        'credito_bloqueado', 
+        'bloqueado_por', 
+        'bloqueado_en', 
+        'motivo_bloqueo',
+        'user_id'
     ];
 
     /**
@@ -33,6 +38,8 @@ class Cliente extends Model
      */
     protected $casts = [
         'limite_credito' => 'decimal:2',
+        'credito_bloqueado' => 'boolean',
+        'bloqueado_en' => 'datetime',
     ];
 
     // --- RELACIONES ---
@@ -65,5 +72,10 @@ class Cliente extends Model
     public function scopeByIdentificacion($query, $id)
     {
         return $query->where('identificacion', 'LIKE', "%$id%");
+    }
+
+    public function user()
+    {
+        return $this->belongsTo(\App\Models\User::class, 'user_id');
     }
 }

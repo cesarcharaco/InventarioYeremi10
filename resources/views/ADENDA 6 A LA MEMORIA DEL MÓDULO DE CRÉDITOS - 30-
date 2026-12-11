@@ -1,0 +1,61 @@
+ADENDA 6 A LA MEMORIA DEL MÓDULO DE CRÉDITOS - 30-nov-2026
+(Se suma a "Memoria_modulo_creditos.md" y a las adendas 1 a 5. Pegar los siete documentos al iniciar un chat nuevo.)
+Cubre: modales restantes (reembolso, historial por fechas, aplicar interés, editar abono), CREATE TABLE de pago_referencias y ventas_info_adicional, y el middleware EnsureUserIsAdmin.
+El usuario aclaró que creditos/show.blade.php se enviará más adelante (el show enviado antes era el de ventas).
+
+A. ACTUALIZACIONES
+A1. EnsureUserIsAdmin SÍ existe: si no hay sesión o no es admin (User::esAdmin) redirige a '/' con error. El alias 'admin' del Kernel queda resuelto (cierra C44 en su parte de "archivo faltante").
+Sigue pendiente verificar la clase global extraña del Kernel (adenda 4, sección B).
+A2. Reembolsos y "aplicar saldo" siguen DIFERIDOS (adenda 5, A1). El modal de reembolso confirma que la interfaz es de un diseño anterior (ver B1).
+
+B. MODALES REVISADOS
+B1. modalReembolso ("Procesar Reembolso / Salida de Efectivo")
+
+Campos: monto_reembolso, forma_salida (efectivo_usd, efectivo_bs, transferencia_bs, pagomovil_bs) y referencia (obligatoria). Action vacío (lo define el JS de creditos/show).
+
+No es compatible con el backend actual: CreditoController::gestionarSaldo exige tipo_accion ('aplicar'|'reembolso') y, para admin, id_local; el modal no los envía.
+El servicio ignora monto_reembolso: siempre devuelve TODO el saldo_a_favor del crédito. La ruta (creditos.procesarReembolso) usa el parámetro {id_cliente} (cliente) mientras el servicio espera el id de un crédito.
+El servicio trata como Bs cualquier forma que contenga "bs" (efectivo_bs, transferencia_bs, pagomovil_bs) y registra siempre un egreso de EFECTIVO en caja: una transferencia o un pago móvil descontaría efectivo de la caja sin haber salido efectivo.
+B2. modalHistorialFechas
+
+GET a creditos.historial_crediticio (historialPorFecha) con fecha_inicio y fecha_fin (por defecto del día 1 del mes a hoy), se abre en pestaña nueva; sin parámetro de local. El texto dice que incluye créditos ya pagados.
+
+El controlador filtra abonos por created_at (afectado por el hallazgo H1: la fecha elegida al abonar se descarta) y trabaja por cliente completo (global).
+B3. modalAplicarInteres ("Indexar Interés")
+
+Campos: porcentaje (0.01-100) y observación opcional; muestra "Saldo Global Pendiente" y una vista previa (monto del interés y nuevo saldo total) calculada por JS.
+
+El servidor aplica el porcentaje a TODOS los créditos pendientes del cliente (si no es admin, solo a los de sus locales). Para un no admin con créditos en otros locales, la vista previa sobre el saldo global no coincidiría con lo que realmente se indexa (confirmar con el JS de creditos/show).
+
+No permite elegir local ni "todos" (decisión de negocio 5: el admin debe poder elegir un local o todos).
+B4. modalEditarAbono
+
+PUT a abonos.update. Campos: fecha_abono (requerido), monto_total_usd (sin atributo required ni readonly en el HTML), referencia, y el desglose (efectivo $, efectivo Bs, punto Bs, pago móvil Bs) con calculadora BCV.
+
+Contradicción: el texto del modal dice que el monto "no se modifica para proteger los saldos", pero updateAbono SÍ aplica el nuevo monto (revierte detalles y reaplica el FIFO). Confirmar si el JS lo vuelve de solo lectura.
+
+La fecha del formulario no se guarda (updateAbono no la usa).
+
+updateAbono no comprueba que el desglose sume el monto total (registrarAbono sí lo comprueba con tolerancia de 0.05): se puede guardar un desglose que no cuadre con el abono y descuadrar la caja.
+
+C. TABLAS
+pago_referencias: id, id_venta (FK ON DELETE CASCADE), metodo varchar, referencia varchar NOT NULL, monto_bs, monto_usd, timestamps. Solo existe para ventas: los abonos electrónicos no tienen referencias por método (solo el texto libre 'detalles').
+
+ventas_info_adicional: id, id_venta (FK CASCADE), tipo_documento ENUM('factura','nota_entrega','sin_documento'), correlativo_nota varchar(7) UNIQUE NULL, porcentaje_descuento int, monto_descuento_usd, base_imponible_bs, iva_bs, aplica_abono tinyint, timestamps.
+La columna aplica_abono guarda la casilla del abono por excedente (función muerta). VentaController::store envía un campo numero_control que esta tabla NO tiene: o el modelo VentaInformacion lo descarta por $fillable, o el dump no coincide con el servidor. Verificar que el esquema entregado es el real.
+
+D. CRITERIOS NUEVOS (se suman a C1-C52)
+C53 Reembolso (cuando se reactive): rediseñar el contrato modal-servicio-ruta (enviar tipo_accion e id_local, aceptar monto parcial, usar id de crédito o definir por cuenta cliente-local); transferencias y pago móvil NO deben restar efectivo de caja.
+C54 Aplicar interés: selector de local o "todos" para admin; para no admin, calcular la vista previa solo con sus locales; mostrar cuántos créditos se indexan y sobre qué saldo.
+C55 Editar abono: alinear el texto con el comportamiento real (el monto sí cambia) o bloquear el monto también en el servidor; validar desglose vs monto como en registrarAbono; quitar el campo de fecha o implementarlo (ligado a C23).
+C56 Historial por fechas: parámetro de local (admin: local o todos) y filtrado por detalles->crédito->venta->id_local.
+C57 Decidir si los abonos electrónicos deben guardar referencia por método (hoy solo hay 'detalles' libre), para conciliar caja.
+C58 Confirmar que el esquema del dump coincide con el del servidor (por ejemplo numero_control en ventas_info_adicional).
+
+E. PENDIENTE POR REVISAR
+creditos/show.blade.php (pieza principal; incluye el JS de los modales y del PIN). Renombrar el adjunto como creditos_show.blade.php.
+
+cajas/close; LoginController y Authenticate (si validan 'activo'); la clase global rara del Kernel.
+
+Decisiones abiertas: bloqueo global con auditoría vs por cuenta; saldo que deja anular un interés ya pagado; abono por excedente del POS (eliminar o reconstruir); alcance del encargado en ventas y cajas; PIN en claro o con hash.
+

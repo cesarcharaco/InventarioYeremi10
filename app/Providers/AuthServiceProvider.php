@@ -25,6 +25,11 @@ class AuthServiceProvider extends ServiceProvider
     {
         $this->registerPolicies();
 
+        // Anular una indexación (admin y encargado)
+        Gate::define('anular-interes', function (User $user) {
+            $role = strtolower($user->role);
+            return in_array($role, [User::ROLE_SUPERADMIN, User::ROLE_ENCARGADO]);
+        });
         
         // Gestión de Proveedores: Solo Admin y Encargado
         Gate::define('gestionar-proveedores', function (User $user) {
@@ -317,6 +322,10 @@ class AuthServiceProvider extends ServiceProvider
     Gate::define('gestionar-auditoria-sistema', function (User $user) {
         return $user->role === User::ROLE_SUPERADMIN;
     });
+    Gate::define('eliminar-clientes', function (User $user) {
+        return in_array($user->role, [User::ROLE_SUPERADMIN, User::ROLE_ENCARGADO]);
+    });
+    
     }
 
 }

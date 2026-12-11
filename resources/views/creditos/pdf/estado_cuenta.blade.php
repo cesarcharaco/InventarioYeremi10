@@ -219,7 +219,8 @@
             <td style="width: 40%; background-color: #f1f3f5; border-radius: 3px;">
                 <div class="box-title">Detalles de Control</div>
                 <strong>Fecha Emisión:</strong> {{ \Carbon\Carbon::now()->format('d/m/Y h:i A') }}<br>
-                <strong>Estado Cliente:</strong> <span class="text-success font-bold">Activo</span>
+                <strong>Local:</strong> {{ $local->nombre ?? 'N/A' }}<br>
+                <strong>Estado Cliente:</strong> <span class="text-success font-bold">{{ ucfirst($cliente->activo ?? 'activo') }}</span>
             </td>
         </tr>
     </table>
@@ -310,7 +311,7 @@
                         @if($mov['tipo'] === 'ABONO')
                             <span class="text-success" style="font-size: 10px;">- ${{ number_format($mov['monto'], 2) }}</span>
                         @elseif($mov['tipo'] === 'ANTICIPO')
-                            <span style="color: #1a73e8; font-weight: bold; font-size: 10px;">+ ${{ number_format($mov['monto'], 2) }}</span>
+                            <span style="color: #1a73e8; font-weight: bold; font-size: 10px;">${{ number_format($mov['monto'], 2) }}</span>
                         @else
                             <span class="text-danger" style="font-size: 10px;">+ ${{ number_format($mov['monto'], 2) }}</span>
                         @endif

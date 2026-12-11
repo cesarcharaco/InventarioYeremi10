@@ -13,6 +13,7 @@
             
             {{-- Formulario vinculado al ID del cliente actual --}}
             <form action="{{ route('creditos.historial_crediticio', $cliente->id) }}" method="GET" target="_blank" id="formHistorialFechas">
+                <input type="hidden" name="local" value="{{ $local }}">
                 <div class="modal-body">
                     <p class="text-muted small">
                         Selecciona el rango de fechas para consultar el historial detallado de créditos del cliente <strong>{{ $cliente->nombre }}</strong>, incluidos registros ya pagados.

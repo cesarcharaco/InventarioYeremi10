@@ -17,6 +17,7 @@ class AbonoCredito extends Model
         'id_cliente',
         'id_user',
         'id_caja',
+        'id_local',
         'monto_total_usd',
         'pago_usd_efectivo',
         'pago_bs_efectivo',
@@ -24,37 +25,45 @@ class AbonoCredito extends Model
         'pago_pagomovil_bs',
         'detalles',
         'estado',
+        'registrado_en',
+        'created_at',
+        'updated_at',
     ];
 
-    /**
-     * El abono pertenece a un cliente
-     */
     public function cliente(): BelongsTo
     {
         return $this->belongsTo(Cliente::class, 'id_cliente');
     }
 
-    /**
-     * El abono fue recibido por un usuario/vendedor
-     */
     public function usuario(): BelongsTo
     {
         return $this->belongsTo(User::class, 'id_user');
     }
 
-    /**
-     * El dinero del abono entró en una jornada de caja específica
-     */
     public function caja(): BelongsTo
     {
         return $this->belongsTo(Caja::class, 'id_caja');
     }
 
-    /**
-     * Distribución e imputación de montos hacia los créditos individuales
-     */
+    public function local(): BelongsTo
+    {
+        return $this->belongsTo(Local::class, 'id_local');
+    }
+
     public function detalles(): HasMany
     {
         return $this->hasMany(AbonoDetalle::class, 'id_abono');
+    }
+
+    /**
+     * Indica si el abono es "interno" (cruce de saldo a favor):
+     * desglose de pagos en 0 (D15/N1).
+     */
+    public function esInterno(): bool
+    {
+        return ($this->pago_usd_efectivo ?? 0) == 0
+            && ($this->pago_bs_efectivo ?? 0) == 0
+            && ($this->pago_punto_bs ?? 0) == 0
+            && ($this->pago_pagomovil_bs ?? 0) == 0;
     }
 }

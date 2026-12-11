@@ -71,8 +71,9 @@ class CreditoController extends Controller
            }], 'saldo_pendiente')
            ->withSum(['creditos as saldo_total_favor' => function ($q) use ($filtroLocal) {
                $filtroLocal($q);
-               $q->where('estado', 'anticipo')->where('saldo_pendiente', '<', 0);
-           }], 'saldo_pendiente')
+               $q->where('estado', 'anticipo')
+                 ->where('saldo_a_favor', '>', 0);
+           }], 'saldo_a_favor')
            ->orderByDesc('saldo_total_pendiente')
            ->orderBy('nombre');
 
@@ -86,6 +87,23 @@ class CreditoController extends Controller
 
        $clientes = $query->get();
 
+       // Locales con cuenta por cliente (para el botón "Ver Detalle" de la Opción A)
+       $idsClientes = $clientes->pluck('id');
+
+       $localesPorCliente = Credito::whereIn('id_cliente', $idsClientes)
+           ->when($localesFiltro !== null, function ($q) use ($localesFiltro) {
+               $q->whereIn('id_local', $localesFiltro);
+           })
+           ->select('id_cliente', 'id_local')
+           ->distinct()
+           ->get()
+           ->groupBy('id_cliente')
+           ->map(fn ($g) => $g->pluck('id_local')->unique()->values());
+
+       $clientes->each(function ($cliente) use ($localesPorCliente) {
+           $cliente->locales_con_cuenta = $localesPorCliente->get($cliente->id, collect());
+       });
+
        // Modal: sin cambios (clientes sin crédito activo en el alcance)
        $todosLosClientes = Cliente::whereDoesntHave('creditos', $filtroActivos)
            ->orderBy('nombre')
@@ -97,257 +115,159 @@ class CreditoController extends Controller
 
        return view('creditos.index', compact('clientes', 'todosLosClientes', 'locales', 'idLocal'));
    }
-    public function show($id)
+    
+    public function show(Request $request, $id)
     {
-        // 1. Buscamos al cliente y cargamos sus créditos con sus detalles de abono e intereses
-        $cliente = Cliente::with([
-            'creditos' => function($q) {
-                $q->with(['venta', 'intereses.administrador'])
-                  ->orderBy('created_at', 'desc');
-            }
-        ])->findOrFail($id);
+        Gate::authorize('ver-creditos');
 
-        // 2. Historial global de cabeceras de abonos asociadas al cliente
-        $historialAbonos = AbonoCredito::where('id_cliente', $cliente->id)
-            ->with(['usuario', 'caja', 'detalles.credito'])
-            ->orderBy('created_at', 'desc')
+        $cliente = Cliente::findOrFail($id);
+        $idLocal = $this->resolverLocal($request, $cliente);
+
+        // Créditos de la cuenta (cliente, local)
+        $creditos = Credito::where('id_cliente', $cliente->id)
+            ->where('id_local', $idLocal)
+            ->with(['venta', 'intereses'])
+            ->orderByDesc('created_at')
             ->get();
 
-        $historialIntereses = $cliente->creditos->flatMap(function($credito) {
-            return $credito->intereses;
-        })->sortByDesc('aplicado_en');
+        // Historial de abonos de la cuenta
+        $historialAbonos = AbonoCredito::where('id_cliente', $cliente->id)
+            ->where('id_local', $idLocal)
+            ->with(['usuario', 'detalles'])
+            ->orderByDesc('created_at')
+            ->get();
 
-        // 3. SEPARACIÓN DE CRÉDITOS POR ESTADO
-        $creditosPendientes = $cliente->creditos->where('estado', 'pendiente');
+        // Historial de indexaciones de la cuenta
+        $historialIntereses = CreditoInteres::whereIn('id_credito', $creditos->pluck('id'))
+            ->with('administrador')
+            ->orderByDesc('aplicado_en')
+            ->get();
 
-        $creditosAnticipo = $cliente->creditos->filter(function($c) {
-            return $c->estado === 'anticipo' || $c->saldo_pendiente < 0;
-        });
-        //dd($creditosAnticipo);
-        // 4. CÁLCULO DE MÉTRICAS ENFOCADAS EN LA DEUDA ACTIVA
-        $montoInicialPendiente = $creditosPendientes->sum('monto_inicial');
-        $saldoPendienteDeuda   = $creditosPendientes->sum('saldo_pendiente');
-        
-        // Suma de montos aplicados a través de AbonoDetalle exclusivamente a créditos pendientes
-        $idsPendientes = $creditosPendientes->pluck('id');
-        $totalAbonadoPendiente = AbonoDetalle::whereIn('id_credito', $idsPendientes)
-            ->whereHas('abono', function($q) {
-                $q->where('estado', '!=', 'Anulado');
-            })
+        // Resumen de la cuenta
+        // Visibles: sin anticipos ANT- ya agotados. Vivos: además sin anulados.
+        $visibles = $creditos->reject(fn ($c) => $c->estado !== 'anticipo'
+            && str_starts_with((string) optional($c->venta)->codigo_factura, 'ANT-'));
+
+        $vivos = $visibles->reject(fn ($c) => $c->estado === 'anulado'
+            || optional($c->venta)->estado === 'anulada');
+
+        $idsVivos    = $vivos->pluck('id');
+        $noAnticipos = $vivos->where('estado', '!=', 'anticipo');
+        $anticipos   = $vivos->where('estado', 'anticipo');
+
+        $totalAbonado = (float) AbonoDetalle::whereIn('id_credito', $idsVivos)
+            ->whereHas('abono', fn ($q) => $q->where('estado', 'Realizado'))
             ->sum('monto_aplicado_usd');
 
-        // Intereses aplicados solo a deudas pendientes
-        $totalInteresesPendientes = $creditosPendientes->sum(function($c) { 
-            return $c->intereses->where('estado', 'aplicado')->sum('monto_interes'); 
-        });
+        $deudaGlobal = (float) Credito::where('id_cliente', $cliente->id)
+            ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
+            ->sum('saldo_pendiente');
 
-        // Saldo a favor acumulado
-        $saldoAFavor = abs($creditosAnticipo->sum('saldo_a_favor'));
-
-        // 5. Estructuración del Resumen
         $resumen = [
-            'monto_inicial'   => $montoInicialPendiente,
-            'total_intereses' => $totalInteresesPendientes,
-            'deuda_total'     => $montoInicialPendiente + $totalInteresesPendientes,
-            'total_abonado'   => $totalAbonadoPendiente,
-            'saldo_pendiente' => $saldoPendienteDeuda,
-            'saldo_a_favor'   => $saldoAFavor,
+            'monto_inicial'   => (float) $noAnticipos->sum('monto_inicial'),
+            'total_intereses' => (float) CreditoInteres::whereIn('id_credito', $idsVivos)->where('estado', 'aplicado')->sum('monto_interes'),
+            'total_abonado'   => $totalAbonado,
+            'deuda_total'     => (float) $noAnticipos->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])->sum('saldo_pendiente'),
+            'saldo_pendiente' => (float) $noAnticipos->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])->sum('saldo_pendiente'),
+            'saldo_a_favor'   => (float) $anticipos->sum('saldo_a_favor'),
+            'deuda_global'    => $deudaGlobal,
         ];
 
-        $locales = auth()->user()->esAdmin() ? Local::where('tipo', 'LOCAL')->get() : collect();
+        
+        // Locales para el selector del admin
+        $locales = auth()->user()->esAdmin()
+            ? Local::where('tipo', 'LOCAL')->orderBy('nombre')->get()
+            : collect();
 
-        return view('creditos.show', compact('cliente', 'historialAbonos', 'resumen', 'historialIntereses', 'locales'));
+        $cliente->setRelation('creditos', $visibles->values());
+
+        return view('creditos.show', [
+            'cliente' => $cliente,
+            'historialAbonos' => $historialAbonos,
+            'resumen' => $resumen,
+            'historialIntereses' => $historialIntereses,
+            'locales' => $locales,
+            'local' => $idLocal,
+        ]);
     }
 
     public function registrarAbono(Request $request, $id)
     {
+        Gate::authorize('registrar-abono');
+
         $request->validate([
-            'monto_total_usd' => 'required|numeric|min:0.01',
-            'fecha_abono'     => 'required|date',
-            'id_local'        => auth()->user()->esAdmin() ? 'required|exists:local,id' : 'nullable'
+            'monto_total_usd'   => 'required|numeric|min:0.01',
+            'fecha_abono'       => 'required|date|before_or_equal:today',
+            'pago_usd_efectivo' => 'nullable|numeric|min:0',
+            'pago_bs_efectivo'  => 'nullable|numeric|min:0',
+            'pago_punto_bs'     => 'nullable|numeric|min:0',
+            'pago_pagomovil_bs' => 'nullable|numeric|min:0',
+            'referencia'        => 'nullable|string|max:191',
         ]);
 
-        $tasa_bcv = bcv_rate('USD');
-
-        if (!$tasa_bcv || $tasa_bcv <= 0) {
-            return back()->with('error', 'No se pudo obtener la tasa del BCV. Verifique el sistema de tasas e intente nuevamente.');
-        }
-
-        $pagoUsdEfectivo = (float)($request->pago_usd_efectivo ?? 0);
-        $pagoBsEfectivo  = (float)($request->pago_bs_efectivo ?? 0);
-        $pagoPuntoBs     = (float)($request->pago_punto_bs ?? 0);
-        $pagoPagomovilBs = (float)($request->pago_pagomovil_bs ?? 0);
-
-        $totalPagosBs          = $pagoBsEfectivo + $pagoPuntoBs + $pagoPagomovilBs;
-        $totalBsConvertidoAUsd = $totalPagosBs / $tasa_bcv;
-        $totalDesgloseUsd      = $pagoUsdEfectivo + $totalBsConvertidoAUsd;
-
-        if ($totalDesgloseUsd <= 0) {
-            return back()->with('error', 'Debe registrar al menos un valor en el desglose.');
-        }
-
-        if (abs($totalDesgloseUsd - (float) $request->monto_total_usd) > 0.05) {
-            return back()->with(
-                'error',
-                'El desglose de pagos ($' . number_format($totalDesgloseUsd, 2) . ' equivalentes) no coincide con el monto total del abono ($' . number_format($request->monto_total_usd, 2) . ').'
-            );
-        }
-
-        // Local y caja: se validan antes de tocar la base de datos
         try {
-            $idLocal      = $this->resolverLocal($request);
-            $idCajaActiva = $this->obtenerCajaActiva($idLocal);
-        } catch (\Throwable $e) {
-            return back()->withInput()->with('error', $e->getMessage());
-        }
+            return DB::transaction(function () use ($request, $id) {
+                $creditoReferencia = Credito::lockForUpdate()->findOrFail($id);
+                $cliente = Cliente::lockForUpdate()->findOrFail($creditoReferencia->id_cliente);
 
-        try {
-            $creditoReferencia = Credito::findOrFail($id);
-            $cliente           = $creditoReferencia->cliente;
-            $clienteId         = $cliente->id;
-            $clienteNombre     = $cliente->nombre;
+                $idLocal = (int) $creditoReferencia->id_local;
 
-            $montoTotalUSD         = 0;
-            $creditoCanceladoTotal = false;
+                $user = auth()->user();
+                if (!$user->esAdmin() && !in_array($idLocal, $user->idsLocalesActivos(), true)) {
+                    throw new \Exception('No tienes acceso al local de esta cuenta.');
+                }
 
-            DB::transaction(function () use (
-                $request, $cliente, $idLocal,
-                $pagoUsdEfectivo, $pagoBsEfectivo, $pagoPuntoBs, $pagoPagomovilBs,
-                &$montoTotalUSD, &$creditoCanceladoTotal
-            ) {
-                // Segunda barrera: la caja sigue abierta y queda bloqueada
-                $idCajaActiva = $this->obtenerCajaActiva($idLocal, true);
+                $caja = $this->obtenerCajaActiva($idLocal, true);
+                if (!$caja) {
+                    throw new \Exception('No hay una caja abierta en el local de esta cuenta.');
+                }
 
-                $fechaAbono    = Carbon::parse($request->fecha_abono);
-                $montoTotalUSD = round($request->monto_total_usd, 2);
+                $tasa = (float) bcv_rate('USD');
+                if ($tasa <= 0) {
+                    throw new \Exception('La tasa de cambio BCV no es válida.');
+                }
 
-                $abonoCabecera = AbonoCredito::create([
+                $desgloseUsd = (float) ($request->pago_usd_efectivo ?? 0)
+                    + ((float) ($request->pago_bs_efectivo ?? 0)
+                        + (float) ($request->pago_punto_bs ?? 0)
+                        + (float) ($request->pago_pagomovil_bs ?? 0)) / $tasa;
+                $monto = round((float) $request->monto_total_usd, 2);
+
+                if (abs($monto - $desgloseUsd) > 0.05) {
+                    throw new \Exception('El desglose de pagos no cuadra con el monto total del abono.');
+                }
+
+                $fecha = Carbon::parse($request->fecha_abono)->format('Y-m-d') . ' ' . now()->format('H:i:s');
+                $ahora = now();
+
+                $abono = AbonoCredito::create([
                     'id_cliente'        => $cliente->id,
-                    'id_user'           => Auth::id(),
-                    'id_caja'           => $idCajaActiva,
-                    'monto_total_usd'   => $montoTotalUSD,
-                    'pago_usd_efectivo' => $pagoUsdEfectivo,
-                    'pago_bs_efectivo'  => $pagoBsEfectivo,
-                    'pago_punto_bs'     => $pagoPuntoBs,
-                    'pago_pagomovil_bs' => $pagoPagomovilBs,
-                    'detalles'          => 'Abono Global: ' . ($request->referencia ?? 'Sin referencia'),
+                    'id_user'           => auth()->id(),
+                    'id_caja'           => $caja->id,
+                    'id_local'          => $idLocal,
+                    'monto_total_usd'   => $monto,
+                    'pago_usd_efectivo' => round((float) ($request->pago_usd_efectivo ?? 0), 2),
+                    'pago_bs_efectivo'  => round((float) ($request->pago_bs_efectivo ?? 0), 2),
+                    'pago_punto_bs'     => round((float) ($request->pago_punto_bs ?? 0), 2),
+                    'pago_pagomovil_bs' => round((float) ($request->pago_pagomovil_bs ?? 0), 2),
+                    'detalles'          => $request->referencia ?? '',
                     'estado'            => 'Realizado',
-                    'created_at'        => $fechaAbono,
-                    'updated_at'        => now(),
+                    'registrado_en'     => $ahora,
+                    'created_at'        => $fecha,
+                    'updated_at'        => $ahora,
                 ]);
 
-                $creditos = Credito::where('id_cliente', $cliente->id)
-                    ->where('estado', 'pendiente')
-                    ->orderBy('created_at', 'asc')
-                    ->lockForUpdate()
-                    ->get();
+                $excedente = $this->aplicarFIFO($cliente->id, $idLocal, $monto, $abono);
 
-                $montoRestante = $montoTotalUSD;
-
-                foreach ($creditos as $credito) {
-                    if ($montoRestante <= 0) break;
-
-                    $saldo         = round($credito->saldo_pendiente, 2);
-                    $montoAplicado = min($montoRestante, $saldo);
-
-                    AbonoDetalle::create([
-                        'id_abono'           => $abonoCabecera->id,
-                        'id_credito'         => $credito->id,
-                        'monto_aplicado_usd' => $montoAplicado,
-                        'created_at'         => $fechaAbono,
-                        'updated_at'         => now(),
-                    ]);
-
-                    $credito->saldo_pendiente = round($saldo - $montoAplicado, 2);
-                    if ($credito->saldo_pendiente <= 0) {
-                        $credito->estado = 'pagado';
-                        if ($credito->venta) {
-                            $credito->venta->update(['estado_pago' => 'Pagado']);
-                        }
-                    }
-                    $credito->save();
-
-                    $montoRestante = round($montoRestante - $montoAplicado, 2);
+                if ($excedente > 0) {
+                    $this->crearOSumarAnticipo($cliente, $idLocal, $caja, $excedente);
                 }
 
-                // Excedente: saldo a favor / anticipo, en el local resuelto
-                if ($montoRestante > 0) {
-                    $codigoAnticipo = 'ANT-' . strtoupper(Str::random(6));
-
-                    $ventaAnticipo = new Venta();
-                    $ventaAnticipo->codigo_factura    = $codigoAnticipo;
-                    $ventaAnticipo->id_cliente        = $cliente->id;
-                    $ventaAnticipo->id_user           = auth()->id();
-                    $ventaAnticipo->id_local          = $idLocal;
-                    $ventaAnticipo->id_caja           = $idCajaActiva;
-
-                    $ventaAnticipo->pago_usd_efectivo = 0.00;
-                    $ventaAnticipo->pago_bs_efectivo  = 0.00;
-                    $ventaAnticipo->monto_credito_usd = 0.00;
-                    $ventaAnticipo->total_usd         = 0.00;
-
-                    $ventaAnticipo->estado            = 'completada';
-                    $ventaAnticipo->observacion       = 'Venta generada automáticamente para respaldo de Saldo a Favor / Anticipo';
-                    $ventaAnticipo->created_at        = $fechaAbono;
-                    $ventaAnticipo->updated_at        = now();
-                    $ventaAnticipo->save();
-
-                    $creditoAnticipo = Credito::create([
-                        'id_cliente'        => $cliente->id,
-                        'id_venta'          => $ventaAnticipo->id,
-                        'monto_inicial'     => 0.00,
-                        'saldo_pendiente'   => -$montoRestante,
-                        'saldo_a_favor'     => $montoRestante,
-                        'fecha_vencimiento' => $fechaAbono,
-                        'estado'            => 'anticipo',
-                        'created_at'        => $fechaAbono,
-                        'updated_at'        => now(),
-                    ]);
-
-                    AbonoDetalle::create([
-                        'id_abono'           => $abonoCabecera->id,
-                        'id_credito'         => $creditoAnticipo->id,
-                        'monto_aplicado_usd' => $montoRestante,
-                        'created_at'         => $fechaAbono,
-                        'updated_at'         => now(),
-                    ]);
-
-                    $cliente->increment('saldo_a_favor', $montoRestante);
-                }
-
-                $pendientesRestantes = Credito::where('id_cliente', $cliente->id)
-                    ->where('estado', 'pendiente')
-                    ->count();
-
-                $creditoCanceladoTotal = ($pendientesRestantes === 0);
+                return redirect()->route('creditos.show', ['id' => $cliente->id, 'local' => $idLocal])
+                    ->with('success', 'Abono registrado correctamente.');
             });
-
-            $gerentes = User::whereIn('role', ['admin', 'encargado'])->get();
-
-            if ($creditoCanceladoTotal) {
-                $detalles = [
-                    'titulo'  => '🎉 Crédito Cancelado Totalmente',
-                    'mensaje' => "El cliente {$clienteNombre} ha cancelado la totalidad de su deuda con un abono de \${$montoTotalUSD}.",
-                    'url'     => route('creditos.show', $clienteId),
-                    'icono'   => 'fas fa-check-circle text-success'
-                ];
-            } else {
-                $detalles = [
-                    'titulo'  => '💵 Nuevo Abono Registrado',
-                    'mensaje' => "Se registró un abono de \${$montoTotalUSD} al cliente {$clienteNombre}.",
-                    'url'     => route('creditos.show', $clienteId),
-                    'icono'   => 'fas fa-hand-holding-usd text-info'
-                ];
-            }
-
-            foreach ($gerentes as $gerente) {
-                $gerente->notify(new AlertaSistemaNotification($detalles));
-            }
-
-            return redirect()->back()->with('success', 'Abono procesado correctamente.');
-
         } catch (\Throwable $e) {
-            return back()->with('error', 'Error al procesar: ' . $e->getMessage());
+            return back()->withInput()->with('error', $e->getMessage());
         }
     }
 
@@ -356,374 +276,158 @@ class CreditoController extends Controller
      */
     public function editAbono($id)
     {
-        if (Gate::denies('editar-abono')) {
+        Gate::authorize('editar-abono');
+
+        $abono = AbonoCredito::with('cliente')->findOrFail($id);
+
+        $user = auth()->user();
+        if (!$user->esAdmin() && !in_array((int) $abono->id_local, $user->idsLocalesActivos(), true)) {
             return response()->json([
                 'success' => false,
-                'error' => 'No autorizado para editar abonos.',
+                'error'   => 'No tienes acceso al local de esta cuenta.',
             ], 403);
         }
 
-        $abono = AbonoCredito::with('cliente')->findOrFail($id);
-        try {
-            $this->verificarAccesoLocalAbono($abono);
-        } catch (\Throwable $e) {
-            return response()->json([
-                'success' => false,
-                'error'   => $e->getMessage(),
-            ], 403);
-        }
         if ($abono->estado !== 'Realizado') {
             return response()->json([
                 'success' => false,
-                'error' => 'No se puede editar un abono anulado.',
+                'error'   => 'Solo se puede editar un abono en estado Realizado.',
             ], 422);
         }
 
-        if ($this->cajaEstaCerrada($abono->id_caja)) {
+        $ultimoId = $this->obtenerUltimoAbonoOperativoId($abono->id_cliente, $abono->id_local);
+        if ((int) $abono->id !== (int) $ultimoId) {
             return response()->json([
                 'success' => false,
-                'error' => 'No se puede editar este abono porque su caja ya fue cerrada.',
+                'error'   => 'Solo se puede editar el último abono de la cuenta.',
             ], 422);
         }
 
-        $ultimoAbonoId = $this->obtenerUltimoAbonoOperativoId(
-            (int) $abono->id_cliente
-        );
-
-        if (!$ultimoAbonoId || (int) $abono->id !== $ultimoAbonoId) {
+        if ($abono->esInterno()) {
             return response()->json([
                 'success' => false,
-                'error' => 'Por seguridad, solo se permite editar el último abono realizado del cliente.',
+                'error'   => 'Este abono es interno (cruce de saldo) y no se puede editar.',
+            ], 422);
+        }
+
+        $this->validarVentanaEdicionEncargado($abono, $user);
+
+        $caja = $this->obtenerCajaActiva($abono->id_local);
+        if (!$caja || (int) $caja->id !== (int) $abono->id_caja) {
+            return response()->json([
+                'success' => false,
+                'error'   => 'La caja del abono no está abierta o no coincide.',
             ], 422);
         }
 
         return response()->json([
             'success' => true,
-            'abono' => [
-                'id' => $abono->id,
-                /*
-                 * No existe fecha_abono en la tabla.
-                 * Se usa created_at como fecha visible, sin modificarla al guardar.
-                 */
-                'fecha_abono' => $abono->created_at
-                    ? $abono->created_at->format('Y-m-d')
-                    : now()->format('Y-m-d'),
-                'monto_total_usd' => $abono->monto_total_usd,
-                'referencia' => $abono->detalles,
-                'pago_usd_efectivo' => $abono->pago_usd_efectivo ?? 0,
-                'pago_bs_efectivo' => $abono->pago_bs_efectivo ?? 0,
-                'pago_punto_bs' => $abono->pago_punto_bs ?? 0,
-                'pago_pagomovil_bs' => $abono->pago_pagomovil_bs ?? 0,
-                'nombre_cliente' => $abono->cliente->nombre ?? 'Cliente General',
+            'abono'   => [
+                'id'                => $abono->id,
+                'nombre_cliente'    => $abono->cliente->nombre ?? '',
+                'fecha_abono'       => optional($abono->created_at)->format('Y-m-d'),
+                'monto_total_usd'   => $abono->monto_total_usd,
+                'referencia'        => $abono->detalles,
+                'pago_usd_efectivo' => $abono->pago_usd_efectivo,
+                'pago_bs_efectivo'  => $abono->pago_bs_efectivo,
+                'pago_punto_bs'     => $abono->pago_punto_bs,
+                'pago_pagomovil_bs' => $abono->pago_pagomovil_bs,
             ],
         ]);
     }
 
-    /**
-     * Actualiza el último abono realizado, con caja abierta.
-     */
     public function updateAbono(Request $request, $id)
     {
-        if (Gate::denies('editar-abono')) {
-            return redirect()->back()->with(
-                'error',
-                'No autorizado para editar abonos.'
-            );
-        }
+        Gate::authorize('editar-abono');
 
         $request->validate([
-            'fecha_abono'       => 'nullable|date',
             'monto_total_usd'   => 'required|numeric|min:0.01',
-            'referencia'        => 'nullable|string|max:500',
+            'fecha_abono'       => 'required|date|before_or_equal:today',
             'pago_usd_efectivo' => 'nullable|numeric|min:0',
             'pago_bs_efectivo'  => 'nullable|numeric|min:0',
             'pago_punto_bs'     => 'nullable|numeric|min:0',
             'pago_pagomovil_bs' => 'nullable|numeric|min:0',
+            'referencia'        => 'nullable|string|max:191',
         ]);
 
         try {
-            $montoTotalUSD = round((float) $request->input('monto_total_usd'), 2);
-
-            DB::transaction(function () use ($request, $id, $montoTotalUSD) {
-                $abono = AbonoCredito::query()
-                    ->lockForUpdate()
-                    ->findOrFail($id);
+            return DB::transaction(function () use ($request, $id) {
+                $abono = AbonoCredito::lockForUpdate()->findOrFail($id);
+                $cliente = Cliente::lockForUpdate()->findOrFail($abono->id_cliente);
 
                 if ($abono->estado !== 'Realizado') {
-                    throw new \Exception('No se puede modificar un abono anulado.');
+                    throw new \Exception('Solo se puede editar un abono en estado Realizado.');
                 }
 
-                $idLocalAbono = $this->verificarAccesoLocalAbono($abono);
-                $cliente = Cliente::query()
-                    ->lockForUpdate()
-                    ->findOrFail($abono->id_cliente);
-
-                $this->obtenerCajaAbiertaBloqueada($abono->id_caja);
-
-                $ultimoAbonoId = $this->obtenerUltimoAbonoOperativoId(
-                    (int) $cliente->id
-                );
-
-                if (!$ultimoAbonoId || (int) $abono->id !== $ultimoAbonoId) {
-                    throw new \Exception(
-                        'Operación denegada: solo se permite modificar el último abono realizado del cliente.'
-                    );
+                $ultimoId = $this->obtenerUltimoAbonoOperativoId($abono->id_cliente, $abono->id_local);
+                if ((int) $abono->id !== (int) $ultimoId) {
+                    throw new \Exception('Solo se puede editar el último abono de la cuenta.');
                 }
 
-                /*
-                 * PASO 1: Revertir la aplicación anterior de este abono.
-                 */
-                $detallesPrevios = AbonoDetalle::query()
-                    ->where('id_abono', $abono->id)
-                    ->lockForUpdate()
-                    ->get();
-
-                foreach ($detallesPrevios as $detalle) {
-                    $montoRevertir = round(
-                        (float) $detalle->monto_aplicado_usd,
-                        2
-                    );
-
-                    if ($montoRevertir <= 0.00001) {
-                        continue;
-                    }
-
-                    $credito = Credito::query()
-                        ->lockForUpdate()
-                        ->find($detalle->id_credito);
-
-                    if (!$credito) {
-                        continue;
-                    }
-
-                    if ($credito->estado === 'anticipo') {
-                        /*
-                         * monto_inicial nunca se modifica.
-                         */
-                        $nuevoSaldoFavor = round(
-                            max(
-                                0,
-                                (float) $credito->saldo_a_favor - $montoRevertir
-                            ),
-                            2
-                        );
-
-                        $credito->saldo_a_favor = $nuevoSaldoFavor;
-                        $credito->saldo_pendiente = -$nuevoSaldoFavor;
-                        $credito->updated_at = now();
-                        $credito->save();
-
-                        continue;
-                    }
-
-                    $nuevoSaldoPendiente = round(
-                        (float) $credito->saldo_pendiente + $montoRevertir,
-                        2
-                    );
-
-                    $credito->saldo_pendiente = $nuevoSaldoPendiente;
-
-                    if ($nuevoSaldoPendiente > 0.00001) {
-                        $credito->estado = 'pendiente';
-
-                        if ($credito->venta) {
-                            $credito->venta->update([
-                                'estado_pago' => 'Pendiente',
-                            ]);
-                        }
-                    } else {
-                        $credito->saldo_pendiente = 0.00;
-                        $credito->estado = 'pagado';
-
-                        if ($credito->venta) {
-                            $credito->venta->update([
-                                'estado_pago' => 'Pagado',
-                            ]);
-                        }
-                    }
-
-                    $credito->updated_at = now();
-                    $credito->save();
+                if ($abono->esInterno()) {
+                    throw new \Exception('Este abono es interno (cruce de saldo) y no se puede editar.');
                 }
 
-                AbonoDetalle::query()
-                    ->where('id_abono', $abono->id)
-                    ->delete();
-
-                /*
-                 * PASO 2: Actualizar cabecera.
-                 * No se toca created_at ni id_caja.
-                 */
-                $abono->monto_total_usd = $montoTotalUSD;
-                $abono->pago_usd_efectivo = round(
-                    (float) $request->input('pago_usd_efectivo', 0),
-                    2
-                );
-                $abono->pago_bs_efectivo = round(
-                    (float) $request->input('pago_bs_efectivo', 0),
-                    2
-                );
-                $abono->pago_punto_bs = round(
-                    (float) $request->input('pago_punto_bs', 0),
-                    2
-                );
-                $abono->pago_pagomovil_bs = round(
-                    (float) $request->input('pago_pagomovil_bs', 0),
-                    2
-                );
-                $abono->detalles = $request->input('referencia');
-                $abono->updated_at = now();
-                $abono->save();
-
-                /*
-                 * PASO 3: Reaplicar el abono a deudas activas bajo FIFO.
-                 */
-                $montoRestante = $montoTotalUSD;
-
-                $creditosPendientes = Credito::query()
-                    ->where('id_cliente', $cliente->id)
-                    ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
-                    ->where('saldo_pendiente', '>', 0)
-                    ->orderBy('id', 'asc')
-                    ->lockForUpdate()
-                    ->get();
-
-                foreach ($creditosPendientes as $credito) {
-                    if ($montoRestante <= 0.00001) {
-                        break;
-                    }
-
-                    $saldoPendiente = round(
-                        (float) $credito->saldo_pendiente,
-                        2
-                    );
-
-                    $montoAplicado = round(
-                        min($montoRestante, $saldoPendiente),
-                        2
-                    );
-
-                    if ($montoAplicado <= 0.00001) {
-                        continue;
-                    }
-
-                    AbonoDetalle::create([
-                        'id_abono' => $abono->id,
-                        'id_credito' => $credito->id,
-                        'monto_aplicado_usd' => $montoAplicado,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-
-                    $nuevoSaldo = round(
-                        $saldoPendiente - $montoAplicado,
-                        2
-                    );
-
-                    $credito->saldo_pendiente = max(0, $nuevoSaldo);
-
-                    if ($credito->saldo_pendiente <= 0.00001) {
-                        $credito->saldo_pendiente = 0.00;
-                        $credito->estado = 'pagado';
-
-                        if ($credito->venta) {
-                            $credito->venta->update([
-                                'estado_pago' => 'Pagado',
-                            ]);
-                        }
-                    }
-
-                    $credito->updated_at = now();
-                    $credito->save();
-
-                    $montoRestante = round(
-                        $montoRestante - $montoAplicado,
-                        2
-                    );
+                $user = auth()->user();
+                if (!$user->esAdmin() && !in_array((int) $abono->id_local, $user->idsLocalesActivos(), true)) {
+                    throw new \Exception('No tienes acceso al local de esta cuenta.');
                 }
 
-                /*
-                 * PASO 4: Crear o incrementar saldo a favor.
-                 */
-                if ($montoRestante > 0.00001) {
-                    $anticipoExistente = Credito::query()
-                        ->where('id_cliente', $cliente->id)
-                        ->where('estado', 'anticipo')
-                        ->orderBy('id', 'asc')
-                        ->lockForUpdate()
-                        ->first();
+                $this->validarVentanaEdicionEncargado($abono, $user);
 
-                    if ($anticipoExistente) {
-                        $nuevoSaldoFavor = round(
-                            (float) $anticipoExistente->saldo_a_favor + $montoRestante,
-                            2
-                        );
-
-                        /*
-                         * monto_inicial no se toca.
-                         */
-                        $anticipoExistente->saldo_a_favor = $nuevoSaldoFavor;
-                        $anticipoExistente->saldo_pendiente = -$nuevoSaldoFavor;
-                        $anticipoExistente->updated_at = now();
-                        $anticipoExistente->save();
-
-                        AbonoDetalle::create([
-                            'id_abono' => $abono->id,
-                            'id_credito' => $anticipoExistente->id,
-                            'monto_aplicado_usd' => $montoRestante,
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
-                    } else {
-                        $ventaAnticipo = new Venta();
-                        $ventaAnticipo->codigo_factura =
-                            'ANT-' . strtoupper(Str::random(6));
-                        $ventaAnticipo->id_cliente = $cliente->id;
-                        $ventaAnticipo->id_user = $abono->id_user;
-                        $ventaAnticipo->created_at  = $abono->created_at;
-                        $ventaAnticipo->updated_at  = now();
-                        $ventaAnticipo->id_caja = $abono->id_caja;
-                        $ventaAnticipo->pago_usd_efectivo = 0.00;
-                        $ventaAnticipo->pago_bs_efectivo = 0.00;
-                        $ventaAnticipo->monto_credito_usd = 0.00;
-                        $ventaAnticipo->total_usd = 0.00;
-                        $ventaAnticipo->estado = 'completada';
-                        $ventaAnticipo->observacion =
-                            'Venta generada automáticamente como respaldo de saldo a favor.';
-                        $ventaAnticipo->save();
-
-                        $creditoAnticipo = Credito::create([
-                            'id_cliente' => $cliente->id,
-                            'id_venta' => $ventaAnticipo->id,
-                            'monto_inicial' => $montoRestante,
-                            'saldo_pendiente' => -$montoRestante,
-                            'saldo_a_favor' => $montoRestante,
-                            'fecha_vencimiento' => now(),
-                            'estado' => 'anticipo',
-                        ]);
-
-                        AbonoDetalle::create([
-                            'id_abono' => $abono->id,
-                            'id_credito' => $creditoAnticipo->id,
-                            'monto_aplicado_usd' => $montoRestante,
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
-                    }
+                $caja = $this->obtenerCajaActiva($abono->id_local, true);
+                if (!$caja || (int) $caja->id !== (int) $abono->id_caja) {
+                    throw new \Exception('La caja del abono no está abierta o no coincide.');
                 }
 
-                $this->sincronizarSaldoAFavorCliente($cliente);
-            }, 3);
+                $tasa = (float) bcv_rate('USD');
+                if ($tasa <= 0) {
+                    throw new \Exception('La tasa de cambio BCV no es válida.');
+                }
 
-            return redirect()->back()->with(
-                'success',
-                'Abono actualizado correctamente.'
-            );
+                $desgloseUsd = (float) ($request->pago_usd_efectivo ?? 0)
+                    + ((float) ($request->pago_bs_efectivo ?? 0)
+                        + (float) ($request->pago_punto_bs ?? 0)
+                        + (float) ($request->pago_pagomovil_bs ?? 0)) / $tasa;
+                $monto = round((float) $request->monto_total_usd, 2);
+
+                if (abs($monto - $desgloseUsd) > 0.05) {
+                    throw new \Exception('El desglose de pagos no cuadra con el monto total del abono.');
+                }
+
+                // 1. Revertir detalles y cualquier excedente que este abono hubiera enviado a anticipo
+                $this->revertirDetallesYAnticipoDeAbono($abono);
+
+                // 2. Recalcular créditos de la cuenta tras eliminar los detalles anteriores
+                $this->recalcularCreditosCuenta($abono->id_cliente, $abono->id_local);
+
+                // 3. Actualizar cabecera
+                $fecha = Carbon::parse($request->fecha_abono)->format('Y-m-d') . ' ' . now()->format('H:i:s');
+                $ahora = now();
+
+                $abono->update([
+                    'monto_total_usd'   => $monto,
+                    'pago_usd_efectivo' => round((float) ($request->pago_usd_efectivo ?? 0), 2),
+                    'pago_bs_efectivo'  => round((float) ($request->pago_bs_efectivo ?? 0), 2),
+                    'pago_punto_bs'     => round((float) ($request->pago_punto_bs ?? 0), 2),
+                    'pago_pagomovil_bs' => round((float) ($request->pago_pagomovil_bs ?? 0), 2),
+                    'detalles'          => $request->filled('referencia') ? $request->referencia : $abono->detalles,
+                    'created_at'        => $fecha,
+                    'updated_at'        => $ahora,
+                ]);
+
+                // 4. Reaplicar FIFO y gestionar nuevo excedente si aplica
+                $excedente = $this->aplicarFIFO($abono->id_cliente, $abono->id_local, $monto, $abono);
+
+                if ($excedente > 0) {
+                    $this->crearOSumarAnticipo($cliente, $abono->id_local, $caja, $excedente);
+                }
+
+                return redirect()->route('creditos.show', ['id' => $abono->id_cliente, 'local' => $abono->id_local])
+                    ->with('success', 'Abono actualizado correctamente.');
+            });
         } catch (\Throwable $e) {
-            return redirect()->back()->with(
-                'error',
-                'Error al actualizar el abono: ' . $e->getMessage()
-            );
+            return back()->withInput()->with('error', $e->getMessage());
         }
     }
     
@@ -736,133 +440,59 @@ class CreditoController extends Controller
     /**
      * Anula el último abono realizado del cliente, si su caja está abierta.
      */
-    public function anularAbono($id)
+    public function anularAbono(Request $request, $id)
     {
-        if (Gate::denies('anular-abono')) {
-            return redirect()->back()->with(
-                'error',
-                'No autorizado para anular abonos.'
-            );
-        }
+        Gate::authorize('anular-abono');
+
+        $request->validate([
+            'motivo' => 'required|string|max:255',
+        ]);
 
         try {
-            DB::transaction(function () use ($id) {
-                $abono = AbonoCredito::query()
-                    ->lockForUpdate()
-                    ->findOrFail($id);
+            return DB::transaction(function () use ($request, $id) {
+                $abono = AbonoCredito::lockForUpdate()->findOrFail($id);
 
                 if ($abono->estado !== 'Realizado') {
-                    throw new \Exception(
-                        'Este abono ya está anulado o no puede anularse.'
-                    );
+                    throw new \Exception('Este abono ya no está en estado Realizado.');
                 }
 
-                $cliente = Cliente::query()
-                    ->lockForUpdate()
-                    ->findOrFail($abono->id_cliente);
-
-                $this->obtenerCajaAbiertaBloqueada($abono->id_caja);
-
-                $ultimoAbonoId = $this->obtenerUltimoAbonoOperativoId(
-                    (int) $cliente->id
-                );
-
-                if (!$ultimoAbonoId || (int) $abono->id !== $ultimoAbonoId) {
-                    throw new \Exception(
-                        'Operación denegada: solo se permite anular el último abono realizado del cliente.'
-                    );
+                $ultimoId = $this->obtenerUltimoAbonoOperativoId($abono->id_cliente, $abono->id_local);
+                if ((int) $abono->id !== (int) $ultimoId) {
+                    throw new \Exception('Solo se puede anular el último abono de la cuenta.');
                 }
 
-                $detalles = AbonoDetalle::query()
-                    ->where('id_abono', $abono->id)
-                    ->lockForUpdate()
-                    ->get();
-
-                foreach ($detalles as $detalle) {
-                    $montoRevertir = round(
-                        (float) $detalle->monto_aplicado_usd,
-                        2
-                    );
-
-                    if ($montoRevertir <= 0.00001) {
-                        continue;
-                    }
-
-                    $credito = Credito::query()
-                        ->lockForUpdate()
-                        ->find($detalle->id_credito);
-
-                    if (!$credito) {
-                        continue;
-                    }
-
-                    if ($credito->estado === 'anticipo') {
-                        /*
-                         * El anticipo se conserva.
-                         * monto_inicial nunca cambia.
-                         */
-                        $nuevoSaldoFavor = round(
-                            max(
-                                0,
-                                (float) $credito->saldo_a_favor - $montoRevertir
-                            ),
-                            2
-                        );
-
-                        $credito->saldo_a_favor = $nuevoSaldoFavor;
-                        $credito->saldo_pendiente = -$nuevoSaldoFavor;
-                        $credito->updated_at = now();
-                        $credito->save();
-
-                        continue;
-                    }
-
-                    $nuevoSaldoPendiente = round(
-                        (float) $credito->saldo_pendiente + $montoRevertir,
-                        2
-                    );
-
-                    $credito->saldo_pendiente = $nuevoSaldoPendiente;
-
-                    if ($nuevoSaldoPendiente > 0.00001) {
-                        $credito->estado = 'pendiente';
-
-                        if ($credito->venta) {
-                            $credito->venta->update([
-                                'estado_pago' => 'Pendiente',
-                            ]);
-                        }
-                    } else {
-                        $credito->saldo_pendiente = 0.00;
-                        $credito->estado = 'pagado';
-
-                        if ($credito->venta) {
-                            $credito->venta->update([
-                                'estado_pago' => 'Pagado',
-                            ]);
-                        }
-                    }
-
-                    $credito->updated_at = now();
-                    $credito->save();
+                if ($abono->esInterno()) {
+                    throw new \Exception('Este abono es interno (cruce de saldo) y no se puede anular.');
                 }
 
-                $abono->estado = 'Anulado';
-                $abono->updated_at = now();
-                $abono->save();
+                $user = auth()->user();
+                if (!$user->esAdmin() && !in_array((int) $abono->id_local, $user->idsLocalesActivos(), true)) {
+                    throw new \Exception('No tienes acceso al local de esta cuenta.');
+                }
 
-                $this->sincronizarSaldoAFavorCliente($cliente);
-            }, 3);
+                $caja = $this->obtenerCajaActiva($abono->id_local, true);
+                if (!$caja || (int) $caja->id !== (int) $abono->id_caja) {
+                    throw new \Exception('La caja del abono no está abierta o no coincide.');
+                }
 
-            return redirect()->back()->with(
-                'success',
-                'Abono anulado correctamente. Los saldos fueron revertidos.'
-            );
+                // 1. Revertir detalles y excedente en anticipo de la cuenta
+                $this->revertirDetallesYAnticipoDeAbono($abono);
+
+                // 2. Recalcular saldos y estados de los créditos de la cuenta
+                $this->recalcularCreditosCuenta($abono->id_cliente, $abono->id_local);
+
+                // 3. Marcar abono como anulado
+                $abono->update([
+                    'estado'     => 'Anulado',
+                    'detalles'   => ($abono->detalles ? $abono->detalles . ' | ' : '') . 'ANULADO: ' . $request->motivo,
+                    'updated_at' => now(),
+                ]);
+
+                return redirect()->route('creditos.show', ['id' => $abono->id_cliente, 'local' => $abono->id_local])
+                    ->with('success', 'Abono anulado correctamente.');
+            });
         } catch (\Throwable $e) {
-            return redirect()->back()->with(
-                'error',
-                'Error al anular el abono: ' . $e->getMessage()
-            );
+            return back()->with('error', $e->getMessage());
         }
     }
 
@@ -873,107 +503,136 @@ class CreditoController extends Controller
         }
 
         $credito = Credito::with('cliente')->findOrFail($id);
-        
-        return view('creditos.modals.modal_interes', compact('credito'))->render();
+
+        // Local de la cuenta: el del crédito; respaldo por la venta si hiciera falta
+        $local = $credito->id_local ?? ($credito->venta->id_local ?? null);
+
+        return view('creditos.modals.modal_interes', compact('credito', 'local'))->render();
     }
 
     public function aplicarInteres(Request $request, $id)
     {
-        Gate::authorize('revalorizar-credito'); // ajusta al permiso que uses para indexar
+        Gate::authorize('revalorizar-credito');
+
+        // La indexación es solo para admin (decisión del usuario)
+        if (!auth()->user()->esAdmin()) {
+            return $this->respuestaInteres($request, 'Solo el administrador puede indexar.', true);
+        }
 
         $request->validate([
-            'porcentaje'  => 'required|numeric|min:0.01|max:100',
-            'observacion' => 'nullable|string|max:255'
+            'porcentaje' => 'required|numeric|min:0.01|max:100',
+            'observacion' => 'nullable|string|max:255',
         ]);
 
         try {
-            $user = auth()->user();
+            $resultado = DB::transaction(function () use ($request, $id) {
+                $creditoReferencia = Credito::lockForUpdate()->findOrFail($id);
+                $cliente = Cliente::lockForUpdate()->findOrFail($creditoReferencia->id_cliente);
 
-            $res = DB::transaction(function () use ($request, $id, $user) {
-                $creditoRef = Credito::findOrFail($id);
+                $idLocal = (int) $creditoReferencia->id_local;
 
-                $query = Credito::where('id_cliente', $creditoRef->id_cliente)
-                    ->where('estado', 'pendiente')
-                    ->where('saldo_pendiente', '>', 0);
-
-                if (!$user->esAdmin()) {
-                    $misLocales = $user->idsLocalesActivos();
-                    $query->whereHas('venta', fn($v) => $v->whereIn('id_local', $misLocales));
+                $user = auth()->user();
+                if (!$user->esAdmin() && !in_array($idLocal, $user->idsLocalesActivos(), true)) {
+                    throw new \Exception('No tienes acceso al local de esta cuenta.');
                 }
 
-                $creditosPendientes = $query->lockForUpdate()->get();
+                $creditos = Credito::where('id_cliente', $cliente->id)
+                    ->where('id_local', $idLocal)
+                    ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
+                    ->where('saldo_pendiente', '>', 0)
+                    ->lockForUpdate()
+                    ->get();
 
-                if ($creditosPendientes->isEmpty()) {
-                    throw new \Exception('No hay créditos pendientes con saldo mayor a cero para aplicar intereses en tu local.');
+                if ($creditos->isEmpty()) {
+                    throw new \Exception('No hay créditos pendientes en esta cuenta para indexar.');
                 }
 
-                foreach ($creditosPendientes as $credito) {
-                    $saldoAnterior = round((float) $credito->saldo_pendiente, 2);
-                    $montoInteres  = round($saldoAnterior * ((float) $request->porcentaje / 100), 2);
-                    $saldoNuevo    = round($saldoAnterior + $montoInteres, 2);
+                $porcentaje = (float) $request->porcentaje;
+                $totalInteres = 0;
+
+                foreach ($creditos as $credito) {
+                    $interes = round($credito->saldo_pendiente * ($porcentaje / 100), 2);
+                    if ($interes <= 0) continue;
 
                     CreditoInteres::create([
-                        'id_credito'     => $credito->id,
-                        'id_user'        => Auth::id(),
-                        'monto_interes'  => $montoInteres,
-                        'porcentaje'     => $request->porcentaje,
-                        'saldo_anterior' => $saldoAnterior,
-                        'saldo_nuevo'    => $saldoNuevo,
-                        'aplicado_en'    => now(),
-                        'estado'         => 'aplicado',
-                        'observacion'    => $request->observacion
+                        'id_credito' => $credito->id,
+                        'id_local' => $idLocal,
+                        'id_user' => auth()->id(),
+                        'porcentaje' => $porcentaje,
+                        'monto_interes' => $interes,
+                        'saldo_anterior' => $credito->saldo_pendiente,
+                        'saldo_nuevo' => round($credito->saldo_pendiente + $interes, 2),
+                        'observacion' => $request->observacion ?? '',
+                        'aplicado_en' => now(),
+                        'estado' => 'aplicado',
                     ]);
 
-                    $credito->saldo_pendiente = $saldoNuevo;
+                    $credito->saldo_pendiente = round($credito->saldo_pendiente + $interes, 2);
                     $credito->save();
+
+                    $totalInteres += $interes;
                 }
 
-                return ['success' => true, 'mensaje' => 'Interés aplicado exitosamente a los créditos pendientes.'];
+                return [
+                    'cliente_id' => $cliente->id,
+                    'id_local' => $idLocal,
+                    'total' => $totalInteres,
+                    'cantidad' => $creditos->count(),
+                ];
             });
 
-            return response()->json($res);
-        } catch (\Throwable $e) {
-            return response()->json(['success' => false, 'mensaje' => $e->getMessage()], 422);
+            $mensaje = "Indexación aplicada: $" . number_format($resultado['total'], 2)
+                . " en " . $resultado['cantidad'] . " crédito(s).";
+
+            return $this->respuestaInteres($request, $mensaje, false, $resultado);
+        } catch (\Exception $e) {
+            return $this->respuestaInteres($request, $e->getMessage(), true);
         }
     }
 
-    public function verificarAuditoria($id)
+    /**
+     * Respuesta unificada: JSON para AJAX (modal), redirect para formulario normal.
+     */
+    private function respuestaInteres(Request $request, string $mensaje, bool $esError, array $datos = [])
     {
-        $credito = Credito::with(['intereses'])->findOrFail($id);
-        
-       $totalIntereses = $credito->intereses->where('estado', 'aplicado')->sum('monto_interes');
-        
-        // Sumar montos aplicados desde la tabla abono_detalles filtrando cabeceras válidas
-        $totalAbonos = AbonoDetalle::where('id_credito', $id)
-            ->whereHas('abono', function($q) {
-                $q->where('estado', '!=', 'Anulado');
-            })
-            ->sum('monto_aplicado_usd');
+        if ($request->ajax() || $request->wantsJson()) {
+            if ($esError) {
+                return response()->json(['message' => $mensaje], 422);
+            }
+            return response()->json([
+                'success' => true,
+                'mensaje' => $mensaje,
+            ]);
+        }
 
-        $saldoCalculado = ($credito->monto_inicial + $totalIntereses) - $totalAbonos;
-        
-        $esConsistente = abs($saldoCalculado - $credito->saldo_pendiente) < 0.01;
+        if ($esError) {
+            return back()->with('error', $mensaje);
+        }
 
-        return response()->json([
-            'credito_id' => $credito->id,
-            'consistente' => $esConsistente,
-            'saldo_db' => $credito->saldo_pendiente,
-            'saldo_calculado' => $saldoCalculado,
-            'detalle' => $esConsistente ? "El saldo es correcto." : "¡Alerta! Descuadre detectado."
+        return redirect()
+            ->route('creditos.show', ['id' => $datos['cliente_id'], 'local' => $datos['id_local']])
+            ->with('success', $mensaje);
+    }
+
+    public function anularInteres(Request $request, $id)
+    {
+        Gate::authorize('anular-interes'); // admin y encargado
+
+        $request->validate([
+            'observacion' => 'required|string|max:255',
         ]);
-    }
 
-    public function anularInteres(Request $request, $id) 
-    {
-        $service = new CreditoService();
-        $resultado = $service->anularIndexacion($id, $request->observacion);
-        
-        $mensaje = 'Interés anulado correctamente.';
-        if ($resultado['monto_a_reembolsar'] > 0) {
-            $mensaje .= ' Nota: Se requiere un reembolso de $' . number_format($resultado['monto_a_reembolsar'], 2);
+        try {
+            $resultado = app(CreditoService::class)->anularIndexacion((int) $id, $request->observacion);
+
+            $credito = Credito::findOrFail(CreditoInteres::find($id)->id_credito);
+
+            return redirect()
+                ->route('creditos.show', ['id' => $credito->id_cliente, 'local' => $credito->id_local])
+                ->with('success', 'Indexación anulada correctamente.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
         }
-        
-        return redirect()->back()->with('success', $mensaje);
     }
 
     public function gestionarSaldo(Request $request, $id)   // conserva tu nombre y parámetros
@@ -1009,24 +668,14 @@ class CreditoController extends Controller
         }
     }
 
-    private function obtenerCajaActiva(int $idLocal, bool $bloquear = false): int
+    private function obtenerCajaActiva(int $idLocal, bool $bloquear = false)
     {
-        $q = Caja::where('id_local', $idLocal)
-                 ->whereRaw('LOWER(TRIM(estado)) = ?', ['abierta'])
-                 ->whereNull('fecha_cierre')
-                 ->orderByDesc('id');
+        $query = Caja::where('id_local', $idLocal)
+            ->whereRaw("LOWER(TRIM(estado)) = 'abierta'")
+            ->whereNull('fecha_cierre')
+            ->orderByDesc('id');
 
-        if ($bloquear) {
-            $q->lockForUpdate();
-        }
-
-        $caja = $q->first();
-
-        if (!$caja) {
-            throw new \Exception('No hay una caja abierta en el local seleccionado. No se puede registrar la operación.');
-        }
-
-        return $caja->id;
+        return $bloquear ? $query->lockForUpdate()->first() : $query->first();
     }
 
     public function listarProductos($id)  
@@ -1059,461 +708,357 @@ class CreditoController extends Controller
         return view('creditos.productos', compact('cliente', 'creditos'));
     }
 
-    public function pdfEstadoCuenta($cliente_id)
+    public function pdfEstadoCuenta(Request $request, $cliente_id)
     {
-        $cliente = Cliente::findOrFail($cliente_id);
+        Gate::authorize('ver-creditos');
 
-        // 1. Obtener créditos vigentes (Pendientes y Anticipos)
-        $creditos = Credito::where('id_cliente', $cliente_id)
-            ->whereIn('estado', ['pendiente', 'anticipo'])
+        $cliente = Cliente::findOrFail($cliente_id);
+        $idLocal = $this->resolverLocal($request, $cliente);
+        $local   = Local::find($idLocal);
+
+        $estadosDeuda = ['pendiente', 'vencido', 'revalorizado'];
+
+        // 1. Créditos vigentes de la cuenta (cliente, local): deuda y saldo a favor
+        $creditos = Credito::where('id_cliente', $cliente->id)
+            ->where('id_local', $idLocal)
+            ->whereIn('estado', array_merge($estadosDeuda, ['anticipo']))
             ->with([
                 'venta.detalles.insumo',
-                'intereses' => function($q) {
-                    $q->where('estado', 'aplicado');
-                },
-                'abonos' => function($q) {
-                    $q->where('abonos_credito.estado', 'Realizado');
-                }
+                'intereses' => fn ($q) => $q->where('estado', 'aplicado'),
             ])
-            ->get();
+            ->get()
+            ->reject(fn ($c) => $c->estado === 'anticipo' && (float) $c->saldo_a_favor <= 0);
 
-        $creditosIds = $creditos->pluck('id');
+        $deudas    = $creditos->where('estado', '!=', 'anticipo');
+        $anticipos = $creditos->where('estado', 'anticipo');
+        $idsDeuda  = $deudas->pluck('id');
 
-        // 2. Construir Historial Unificado de Movimientos
+        // 2. Movimientos
         $movimientos = collect();
 
-        foreach ($creditos as $credito) {
-            $esAnticipo = ($credito->estado === 'anticipo' || $credito->saldo_pendiente < 0);
-            
-            if ($esAnticipo) {
-                $movimientos->push([
-                    'fecha'       => $credito->created_at,
-                    'tipo'        => 'ANTICIPO',
-                    'titulo'      => 'Saldo a Favor / Anticipo',
-                    'monto'       => abs($credito->saldo_pendiente),
-                    'observacion' => $credito->observacion ?? optional($credito->venta)->observacion ?? 'Dinero disponible a favor del cliente',
-                    'detalles'    => []
-                ]);
-            } else {
-                // Registrar la Compra / Crédito tomado
-                $detallesProductos = [];
-                if ($credito->venta && $credito->venta->detalles) {
-                    foreach ($credito->venta->detalles as $det) {
-                        $nombreProd = optional($det->insumo)->producto ?? 'Producto / Mercancía';
-                        $cant = $det->cantidad;
-                        $detallesProductos[] = "{$cant}x {$nombreProd}";
-                    }
-                }
-
-                $movimientos->push([
-                    'fecha'       => $credito->created_at,
-                    'tipo'        => 'CREDITO',
-                    'titulo'      => !empty($detallesProductos) ? 'Mercancía llevada a crédito' : 'Crédito / Préstamo directo',
-                    'monto'       => $credito->monto_inicial,
-                    'observacion' => $credito->observacion ?? optional($credito->venta)->observacion ?? '',
-                    'detalles'    => $detallesProductos
-                ]);
-
-                // Registrar Indexaciones / Ajustes por Inflación
-                foreach ($credito->intereses as $interes) {
-                    $movimientos->push([
-                        'fecha'       => Carbon::parse($interes->aplicado_en),
-                        'tipo'        => 'INDEXACION',
-                        'titulo'      => "Ajuste por inflación ({$interes->porcentaje}%)",
-                        'monto'       => $interes->monto_interes,
-                        'observacion' => $interes->observacion ?? 'Ajuste de valor aplicado a la deuda',
-                        'detalles'    => []
-                    ]);
-                }
-            }
-        }
-
-        // 3. Obtener Abonos globales vinculados
-        $abonos = AbonoCredito::where('id_cliente', $cliente_id)
-            ->where('estado', 'Realizado')
-            ->whereHas('detalles', function($q) use ($creditosIds) {
-                $q->whereIn('id_credito', $creditosIds);
-            })
-            ->get();
-
-        foreach ($abonos as $abono) {
+        foreach ($anticipos as $anticipo) {
             $movimientos->push([
-                'fecha'       => $abono->created_at,
-                'tipo'        => 'ABONO',
-                'titulo'      => 'Abono / Pago recibido',
-                'monto'       => $abono->monto_total_usd,
-                'observacion' => $abono->detalles ?? 'Abono realizado a la cuenta',
-                'detalles'    => []
+                'fecha'       => $anticipo->created_at,
+                'tipo'        => 'ANTICIPO',
+                'titulo'      => 'Saldo a favor disponible',
+                'monto'       => round((float) $anticipo->saldo_a_favor, 2),
+                'observacion' => 'Dinero disponible a favor del cliente',
+                'detalles'    => [],
             ]);
         }
 
-        // 4. ORDENAR CRONOLÓGICAMENTE: De la fecha más actual a la más antigua
+        foreach ($deudas as $credito) {
+            $detallesProductos = [];
+            if ($credito->venta && $credito->venta->detalles) {
+                foreach ($credito->venta->detalles as $det) {
+                    $nombreProd          = optional($det->insumo)->producto ?? 'Producto / Mercancía';
+                    $detallesProductos[] = "{$det->cantidad}x {$nombreProd}";
+                }
+            }
+
+            $movimientos->push([
+                'fecha'       => $credito->created_at,
+                'tipo'        => 'CREDITO',
+                'titulo'      => !empty($detallesProductos) ? 'Mercancía llevada a crédito' : 'Crédito / Préstamo directo',
+                'monto'       => (float) $credito->monto_inicial,
+                'observacion' => optional($credito->venta)->observacion ?? '',
+                'detalles'    => $detallesProductos,
+            ]);
+
+            foreach ($credito->intereses as $interes) {
+                $movimientos->push([
+                    'fecha'       => Carbon::parse($interes->aplicado_en),
+                    'tipo'        => 'INDEXACION',
+                    'titulo'      => "Ajuste por inflación ({$interes->porcentaje}%)",
+                    'monto'       => (float) $interes->monto_interes,
+                    'observacion' => $interes->observacion ?? 'Ajuste de valor aplicado a la deuda',
+                    'detalles'    => [],
+                ]);
+            }
+        }
+
+        // 3. Abonos: solo lo aplicado a las deudas vigentes de esta cuenta
+        $abonos = AbonoCredito::where('id_cliente', $cliente->id)
+            ->where('id_local', $idLocal)
+            ->where('estado', 'Realizado')
+            ->whereHas('detalles', fn ($q) => $q->whereIn('id_credito', $idsDeuda))
+            ->with('detalles')
+            ->get();
+
+        foreach ($abonos as $abono) {
+            $aplicado = round((float) $abono->getRelation('detalles')
+                ->whereIn('id_credito', $idsDeuda->all())
+                ->sum('monto_aplicado_usd'), 2);
+
+            if ($aplicado <= 0) {
+                continue;
+            }
+
+            $movimientos->push([
+                'fecha'       => $abono->created_at,
+                'tipo'        => 'ABONO',
+                'titulo'      => $abono->esInterno() ? 'Pago con saldo a favor / ajuste' : 'Abono / Pago recibido',
+                'monto'       => $aplicado,
+                'observacion' => $abono->getAttributes()['detalles'] ?? '',
+                'detalles'    => [],
+            ]);
+        }
+
+        // 4. Del más reciente al más antiguo
         $movimientos = $movimientos->sortByDesc('fecha')->values();
 
-        // 5. Cálculos para el Resumen Financiero
-        $montoInicialTotal = $creditos->where('estado', 'pendiente')->sum('monto_inicial');
-        
-        $totalIntereses = CreditoInteres::whereIn('id_credito', $creditosIds)
-            ->where('estado', 'aplicado')
-            ->sum('monto_interes');
-
-        $totalAbonado = AbonoDetalle::whereIn('id_credito', $creditosIds)
-            ->whereHas('abono', function($q) {
-                $q->where('estado', '!=', 'Anulado');
-            })
-            ->sum('monto_aplicado_usd');
-
-        $saldoPendienteTotal = $creditos->where('estado', 'pendiente')->sum('saldo_pendiente');
-        $saldoAFavorTotal = abs($creditos->where('estado', 'anticipo')->sum('saldo_pendiente'));
-
+        // 5. Resumen (monto_inicial + indexaciones - abonado = saldo_pendiente)
         $resumen = [
-            'monto_inicial'   => $montoInicialTotal,
-            'total_intereses' => $totalIntereses,
-            'total_abonado'   => $totalAbonado,
-            'saldo_a_favor'   => $saldoAFavorTotal,
-            'saldo_pendiente' => $saldoPendienteTotal,
-            'neto_a_pagar'    => max(0, $saldoPendienteTotal - $saldoAFavorTotal)
+            'monto_inicial'   => round((float) $deudas->sum('monto_inicial'), 2),
+            'total_intereses' => round((float) $deudas->sum(fn ($c) => $c->intereses->sum('monto_interes')), 2),
+            'total_abonado'   => round((float) AbonoDetalle::whereIn('id_credito', $idsDeuda)
+                ->whereHas('abono', fn ($q) => $q->where('estado', 'Realizado'))
+                ->sum('monto_aplicado_usd'), 2),
+            'saldo_pendiente' => round((float) $deudas->sum('saldo_pendiente'), 2),
+            'saldo_a_favor'   => round((float) $anticipos->sum('saldo_a_favor'), 2),
         ];
+        $resumen['neto_a_pagar'] = max(0, round($resumen['saldo_pendiente'] - $resumen['saldo_a_favor'], 2));
 
         $empresa = Local::first();
 
         $pdf = Pdf::loadView('creditos.pdf.estado_cuenta', compact(
-            'cliente',
-            'movimientos',
-            'resumen',
-            'empresa'
+            'cliente', 'local', 'movimientos', 'resumen', 'empresa'
         ));
-
         $pdf->setPaper('letter', 'portrait');
 
         return $pdf->stream("Estado_Cuenta_{$cliente->identificacion}.pdf");
     }
     
-    public function storeDirecto(Request $request, $cliente_id)
+    public function storeDirecto(Request $request, $cliente_id, $local = null)
     {
-        $request->validate([
-            'monto_credito_usd' => 'required|numeric|min:0.01',
-            'fecha_credito'     => 'required|date',
-            'observacion'       => 'nullable|string',
-            'pin_autorizacion'  => 'nullable|string',
-            'id_local'          => auth()->user()->esAdmin() ? 'required|exists:local,id' : 'nullable'
-        ]);
+        $cliente = Cliente::findOrFail((int) $cliente_id);
+        $idLocal = $local !== null ? (int) $local : (int) $this->resolverLocal($request, $cliente);
 
-        // Local y caja se validan primero: sin caja abierta no se gasta el PIN ni se registra nada
-        try {
-            $idLocal      = $this->resolverLocal($request);
-            $idCajaActiva = $this->obtenerCajaActiva($idLocal);
-        } catch (\Throwable $e) {
-            return back()->withInput()->with('error', $e->getMessage());
-        }
-
-        $montoUsd = (float) $request->monto_credito_usd;
-        $cliente  = Cliente::findOrFail($cliente_id);
-
-        if ($cliente->limite_credito > 0 && $montoUsd > $cliente->limite_credito) {
-            return redirect()->back()->with('error', 'El monto del crédito ($' . number_format($montoUsd, 2) . ') supera el límite de crédito establecido para el cliente ($' . number_format($cliente->limite_credito, 2) . ').');
-        }
-
-        $saldoPendienteActual = $cliente->creditos()->where('estado', 'pendiente')->sum('saldo_pendiente');
-        if ($cliente->limite_credito > 0 && ($saldoPendienteActual + $montoUsd) > $cliente->limite_credito) {
-            return redirect()->back()->with('error', 'La deuda actual ($' . number_format($saldoPendienteActual, 2) . ') más este nuevo crédito supera el límite permitido del cliente ($' . number_format($cliente->limite_credito, 2) . ').');
-        }
-
-        if (Gate::denies('gestionar-creditos-avanzado')) {
-            $auth = AutorizacionPin::where('id_local', $idLocal)
-                        ->where('pin', trim((string) $request->pin_autorizacion))
-                        ->where('estado', 'usado')
-                        ->first();
-
-            if (!$auth) {
-                return redirect()->back()->with('error', 'No se encontró una autorización válida para esta operación.');
-            }
-        }
-
-        $tasa_bcv = bcv_rate('USD');
-        DB::beginTransaction();
-
-        try {
-            $cliente = Cliente::findOrFail($cliente_id);
-
-            // Segunda barrera: la caja sigue abierta y queda bloqueada durante la transacción
-            $idCajaActiva = $this->obtenerCajaActiva($idLocal, true);
-
-            $codigoFactura = 'CRD-' . strtoupper(Str::random(6));
-            $fechaCredito  = Carbon::parse($request->fecha_credito);
-
-            $venta = new Venta();
-            $venta->codigo_factura     = $codigoFactura;
-            $venta->id_cliente         = $cliente->id;
-            $venta->id_user            = auth()->id();
-            $venta->id_local           = $idLocal;
-            $venta->id_caja            = $idCajaActiva;
-
-            $venta->pago_usd_efectivo  = 0.00;
-            $venta->pago_bs_efectivo   = 0.00;
-            $venta->monto_credito_usd  = $montoUsd;
-            $venta->total_usd          = $montoUsd;
-
-            $venta->estado             = 'completada';
-            $venta->observacion        = $request->observacion;
-
-            $venta->created_at         = $fechaCredito;
-            $venta->updated_at         = now();
-            $venta->save();
-
-            $credito = Credito::create([
-                'id_venta'           => $venta->id,
-                'id_cliente'         => $cliente->id,
-                'monto_inicial'      => $montoUsd,
-                'saldo_pendiente'    => $montoUsd,
-                'fecha_vencimiento'  => $fechaCredito->copy()->addDays(15),
-                'estado'             => 'pendiente',
-                'tasa_cambio_origen' => $tasa_bcv,
-                'created_at'         => $fechaCredito,
-                'updated_at'         => now(),
-            ]);
-
-            $anticipos = Credito::where('id_cliente', $cliente->id)
-                ->where('estado', 'anticipo')
-                ->where('saldo_pendiente', '<', 0)
-                ->orderBy('created_at', 'asc')
-                ->lockForUpdate()
-                ->get();
-
-            $deudaPendiente = (float) $credito->saldo_pendiente;
-
-            foreach ($anticipos as $anticipo) {
-                if ($deudaPendiente <= 0) break;
-
-                $disponibleAnticipo = abs((float) $anticipo->saldo_pendiente);
-                if ($disponibleAnticipo <= 0) continue;
-
-                $descuento = min($deudaPendiente, $disponibleAnticipo);
-
-                $abonoCabecera = AbonoCredito::create([
-                    'id_cliente'       => $cliente->id,
-                    'id_user'          => auth()->id(),
-                    'id_caja'          => $idCajaActiva,
-                    'monto_total_usd'  => $descuento,
-                    'detalles'         => 'Abono automático aplicado desde Saldo a Favor (Ref #' . $anticipo->id . ')',
-                    'estado'           => 'Realizado',
-                    'created_at'       => $fechaCredito
-                ]);
-
-                AbonoDetalle::create([
-                    'id_abono'           => $abonoCabecera->id,
-                    'id_credito'         => $credito->id,
-                    'monto_aplicado_usd' => $descuento,
-                    'created_at'         => $fechaCredito
-                ]);
-
-                $deudaPendiente -= $descuento;
-                $credito->saldo_pendiente = round($deudaPendiente, 2);
-
-                if ($credito->saldo_pendiente <= 0) {
-                    $credito->saldo_pendiente = 0.00;
-                    $credito->estado = 'pagado';
-                }
-                $credito->save();
-
-                $nuevoRemanenteAnticipo = $disponibleAnticipo - $descuento;
-
-                if ($nuevoRemanenteAnticipo <= 0) {
-                    $anticipo->saldo_pendiente = 0.00;
-                    $anticipo->saldo_a_favor   = 0.00;
-                    $anticipo->estado = 'pagado';
-                } else {
-                    $anticipo->saldo_pendiente = -round($nuevoRemanenteAnticipo, 2);
-                    $anticipo->saldo_a_favor   = round($nuevoRemanenteAnticipo, 2);
-                }
-                $anticipo->save();
-
-                $montoADescontar = min((float) $cliente->saldo_a_favor, $descuento);
-                if ($montoADescontar > 0) {
-                    $cliente->decrement('saldo_a_favor', $montoADescontar);
-                }
-            }
-
-            $gerentes = User::whereIn('role', ['admin', 'encargado'])->get();
-            $detalles = [
-                'titulo'  => '💸 Nueva Venta a Crédito Directo',
-                'mensaje' => "Se otorgó un crédito directo de {$montoUsd}$ a {$cliente->nombre}.",
-                'url'     => route('creditos.show', $cliente->id),
-                'icono'   => 'fas fa-hand-holding-usd text-info'
-            ];
-
-            foreach ($gerentes as $gerente) {
-                $gerente->notify(new AlertaSistemaNotification($detalles));
-            }
-
-            DB::commit();
-
-            if ($credito->estado === 'pagado') {
-                $msj = 'Crédito directo registrado y saldado automáticamente con el Saldo a Favor disponible.';
-            } elseif ($deudaPendiente < $montoUsd) {
-                $msj = 'Crédito directo registrado. Se aplicó un saldo a favor y la deuda restante es de $' . number_format($credito->saldo_pendiente, 2);
-            } else {
-                $msj = 'Crédito directo de $' . number_format($montoUsd, 2) . ' registrado con éxito.';
-            }
-
-            return redirect()->back()->with('success', $msj);
-
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return redirect()->back()->with('error', 'Ocurrió un error al registrar el crédito directo: ' . $e->getMessage());
-        }
+        return $this->registrarCreditoDirecto($request, (int) $cliente->id, $idLocal);
     }
 
     public function storeDirectoGeneral(Request $request)
     {
         $request->validate([
-            'cliente_id'        => 'required|exists:clientes,id',
+            'cliente_id' => 'required|exists:clientes,id',
+            'id_local'   => auth()->user()->esAdmin() ? 'required|exists:local,id' : 'nullable',
+        ]);
+
+        $cliente = Cliente::findOrFail((int) $request->cliente_id);
+        $idLocal = (int) $this->resolverLocal($request, $cliente);
+
+        return $this->registrarCreditoDirecto($request, (int) $cliente->id, $idLocal);
+    }
+
+    private function registrarCreditoDirecto(Request $request, int $clienteId, int $idLocal)
+    {
+        $request->validate([
             'monto_credito_usd' => 'required|numeric|min:0.01',
             'fecha_credito'     => 'required|date',
             'observacion'       => 'nullable|string',
             'pin_autorizacion'  => 'nullable|string',
-            'id_local'          => auth()->user()->esAdmin() ? 'required|exists:local,id' : 'nullable'
         ]);
 
+        // 1. Validación previa de caja abierta antes de consumir PIN o abrir transacción
         try {
-            $idLocal      = $this->resolverLocal($request);
-            $idCajaActiva = $this->obtenerCajaActiva($idLocal);
+            $cajaPrevia = $this->obtenerCajaActiva($idLocal, false);
+            if (!$cajaPrevia) {
+                return redirect()->back()->withInput()->with('error', 'No hay una caja abierta en el local seleccionado.');
+            }
         } catch (\Throwable $e) {
-            return back()->withInput()->with('error', $e->getMessage());
+            return redirect()->back()->withInput()->with('error', $e->getMessage());
         }
 
-        $montoUsd = (float) $request->monto_credito_usd;
-        $cliente  = Cliente::findOrFail($request->cliente_id);
-
-        if ($cliente->limite_credito > 0 && $montoUsd > $cliente->limite_credito) {
-            return redirect()->back()->with('error', 'El monto del crédito ($' . number_format($montoUsd, 2) . ') supera el límite de crédito establecido para ' . $cliente->nombre . ' ($' . number_format($cliente->limite_credito, 2) . ').');
-        }
-
-        $saldoPendienteActual = $cliente->creditos()->where('estado', 'pendiente')->sum('saldo_pendiente');
-        if ($cliente->limite_credito > 0 && ($saldoPendienteActual + $montoUsd) > $cliente->limite_credito) {
-            return redirect()->back()->with('error', 'La deuda actual ($' . number_format($saldoPendienteActual, 2) . ') más este nuevo crédito supera el límite permitido para ' . $cliente->nombre . ' ($' . number_format($cliente->limite_credito, 2) . ').');
-        }
-
+        // 2. Validación de PIN si el usuario no tiene permiso avanzado
         if (Gate::denies('gestionar-creditos-avanzado')) {
             $auth = AutorizacionPin::where('id_local', $idLocal)
-                        ->where('pin', trim((string) $request->pin_autorizacion))
-                        ->where('estado', 'usado')
-                        ->first();
+                ->where('pin', trim((string) $request->pin_autorizacion))
+                ->where('estado', 'usado')
+                ->first();
 
             if (!$auth) {
-                return redirect()->back()->with('error', 'El PIN de autorización no es válido o no ha sido verificado.');
+                return redirect()->back()->withInput()->with('error', 'No se encontró una autorización válida para esta operación.');
             }
         }
 
-        $tasa_bcv = bcv_rate('USD');
+        $montoSolicitado = round((float) $request->monto_credito_usd, 2);
+        $tasaBcv = bcv_rate('USD');
+        $fechaCredito = Carbon::parse($request->fecha_credito);
+
         DB::beginTransaction();
 
         try {
-            $cliente = Cliente::findOrFail($request->cliente_id);
+            // 3. Bloquear cliente y revalidar caja abierta dentro de la transacción
+            $cliente = Cliente::lockForUpdate()->findOrFail($clienteId);
 
-            $idCajaActiva = $this->obtenerCajaActiva($idLocal, true);
+            $caja = $this->obtenerCajaActiva($idLocal, true);
+            if (!$caja) {
+                DB::rollBack();
+                return redirect()->back()->withInput()->with('error', 'La caja del local no está abierta.');
+            }
+            $idCajaActiva = is_object($caja) ? (int) $caja->id : (int) $caja;
 
+            // Bloqueo global de crédito (no afecta abonos)
+            if ($cliente->credito_bloqueado) {
+                DB::rollBack();
+                return redirect()->back()->withInput()->with(
+                    'error',
+                    'El cliente tiene el crédito bloqueado. Motivo: ' . ($cliente->motivo_bloqueo ?? 'N/A')
+                );
+            }
+
+            $limiteGlobal = round((float) ($cliente->limite_credito ?? 0), 2);
+            if ($limiteGlobal <= 0) {
+                DB::rollBack();
+                return redirect()->back()->withInput()->with('error', 'El cliente no tiene crédito habilitado (límite de crédito en 0).');
+            }
+
+            // 4. Deuda pendiente GLOBAL actual (todos los locales, filas bloqueadas)
+            $creditosActivos = Credito::where('id_cliente', $cliente->id)
+                ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
+                ->lockForUpdate()
+                ->get();
+
+            $deudaGlobal = round((float) $creditosActivos->sum('saldo_pendiente'), 2);
+
+            // 5. Saldo a favor ÚNICAMENTE en el local ($idLocal) donde se registra el crédito
+            $anticiposLocal = Credito::where('id_cliente', $cliente->id)
+                ->where('id_local', $idLocal)
+                ->where('estado', 'anticipo')
+                ->where('saldo_a_favor', '>', 0)
+                ->orderBy('created_at', 'asc')
+                ->orderBy('id', 'asc')
+                ->lockForUpdate()
+                ->get();
+
+            $favorLocal = round((float) $anticiposLocal->sum('saldo_a_favor'), 2);
+
+            // Parte del crédito que NO cubre el saldo a favor de este local
+            $montoCreditoNeto = max(0.0, round($montoSolicitado - $favorLocal, 2));
+            $absorbidoFavor   = round($montoSolicitado - $montoCreditoNeto, 2);
+
+            // 6. Validar límite global usando deuda global actual + parte descubierta
+            $deudaProyectada = round($deudaGlobal + $montoCreditoNeto, 2);
+            if ($deudaProyectada > ($limiteGlobal + 0.01)) {
+                DB::rollBack();
+
+                $msg = 'La deuda global ($' . number_format($deudaGlobal, 2)
+                    . ') más el crédito neto a registrar en este local ($' . number_format($montoCreditoNeto, 2)
+                    . ') suma $' . number_format($deudaProyectada, 2)
+                    . ', excediendo el límite global del cliente ($' . number_format($limiteGlobal, 2) . ').';
+
+                if ($favorLocal > 0) {
+                    $msg .= ' (Saldo a favor descontable en este local: $' . number_format($favorLocal, 2) . ').';
+                }
+
+                return redirect()->back()->withInput()->with('error', $msg);
+            }
+
+            // 7. Venta de soporte y crédito. monto_inicial = monto real digitado;
+            //    saldo_pendiente = parte no cubierta por saldo a favor.
             $codigoFactura = 'CRD-' . strtoupper(Str::random(6));
-            $fechaCredito  = Carbon::parse($request->fecha_credito);
 
             $venta = new Venta();
-            $venta->codigo_factura     = $codigoFactura;
-            $venta->id_cliente         = $cliente->id;
-            $venta->id_user            = auth()->id();
-            $venta->id_local           = $idLocal;
-            $venta->id_caja            = $idCajaActiva;
-
-            $venta->pago_usd_efectivo  = 0.00;
-            $venta->pago_bs_efectivo   = 0.00;
-            $venta->monto_credito_usd  = $montoUsd;
-            $venta->total_usd          = $montoUsd;
-
-            $venta->estado             = 'completada';
-            $venta->observacion        = $request->observacion;
-
-            $venta->created_at         = $fechaCredito;
-            $venta->updated_at         = now();
+            $venta->codigo_factura    = $codigoFactura;
+            $venta->id_cliente        = $cliente->id;
+            $venta->id_user           = auth()->id();
+            $venta->id_local          = $idLocal;
+            $venta->id_caja           = $idCajaActiva;
+            $venta->pago_usd_efectivo = 0.00;
+            $venta->pago_bs_efectivo  = 0.00;
+            $venta->monto_credito_usd = $montoSolicitado;
+            $venta->total_usd         = $montoSolicitado;
+            $venta->estado            = 'completada';
+            $venta->observacion       = $request->observacion;
+            $venta->created_at        = $fechaCredito;
+            $venta->updated_at        = now();
             $venta->save();
 
             $credito = Credito::create([
                 'id_venta'           => $venta->id,
                 'id_cliente'         => $cliente->id,
-                'monto_inicial'      => $montoUsd,
-                'saldo_pendiente'    => $montoUsd,
+                'id_local'           => $idLocal,
+                'monto_inicial'      => $montoSolicitado,
+                'saldo_pendiente'    => $montoCreditoNeto,
+                'saldo_a_favor'      => 0.00,
                 'fecha_vencimiento'  => $fechaCredito->copy()->addDays(15),
-                'estado'             => 'pendiente',
-                'tasa_cambio_origen' => $tasa_bcv,
+                'estado'             => $montoCreditoNeto > 0 ? 'pendiente' : 'pagado',
+                'tasa_cambio_origen' => $tasaBcv,
                 'created_at'         => $fechaCredito,
                 'updated_at'         => now(),
             ]);
 
-            $anticipos = Credito::where('id_cliente', $cliente->id)
-                ->where('estado', 'anticipo')
-                ->where('saldo_pendiente', '<', 0)
-                ->orderBy('created_at', 'asc')
-                ->lockForUpdate()
-                ->get();
+            // 8. Descontar saldo a favor ÚNICAMENTE de los anticipos de $idLocal,
+            //    dejando un cruce interno trazable por cada anticipo usado.
+            $porDescontar = $absorbidoFavor;
+            foreach ($anticiposLocal as $anticipo) {
+                if ($porDescontar <= 0) {
+                    break;
+                }
 
-            $deudaPendiente = (float) $credito->saldo_pendiente;
+                $disponible = round((float) $anticipo->saldo_a_favor, 2);
+                if ($disponible <= 0) {
+                    continue;
+                }
 
-            foreach ($anticipos as $anticipo) {
-                if ($deudaPendiente <= 0) break;
+                $descuento  = round(min($disponible, $porDescontar), 2);
+                $nuevoFavor = round($disponible - $descuento, 2);
 
-                $disponibleAnticipo = abs((float) $anticipo->saldo_pendiente);
-                if ($disponibleAnticipo <= 0) continue;
-
-                $descuento = min($deudaPendiente, $disponibleAnticipo);
+                if ($nuevoFavor <= 0) {
+                    $anticipo->saldo_a_favor   = 0.00;
+                    $anticipo->saldo_pendiente = 0.00;
+                    $anticipo->estado          = 'pagado';
+                } else {
+                    $anticipo->saldo_a_favor   = $nuevoFavor;
+                    $anticipo->saldo_pendiente = 0.00;
+                }
+                $anticipo->save();
 
                 $abonoCabecera = AbonoCredito::create([
-                    'id_cliente'       => $cliente->id,
-                    'id_user'          => auth()->id(),
-                    'id_caja'          => $idCajaActiva,
-                    'monto_total_usd'  => $descuento,
-                    'detalles'         => 'Abono automático aplicado desde Saldo a Favor (Ref #' . $anticipo->id . ')',
-                    'estado'           => 'Realizado',
-                    'created_at'       => $fechaCredito
+                    'id_cliente'        => $cliente->id,
+                    'id_user'           => auth()->id(),
+                    'id_caja'           => $idCajaActiva,
+                    'id_local'          => $idLocal,
+                    'monto_total_usd'   => $descuento,
+                    'pago_usd_efectivo' => 0.00,
+                    'pago_bs_efectivo'  => 0.00,
+                    'pago_punto_bs'     => 0.00,
+                    'pago_pagomovil_bs' => 0.00,
+                    'detalles'          => 'Saldo a favor local aplicado (Anticipo #' . $anticipo->id . ')',
+                    'estado'            => 'Realizado',
+                    'registrado_en'     => $fechaCredito,
+                    'created_at'        => $fechaCredito,
+                    'updated_at'        => now(),
                 ]);
 
                 AbonoDetalle::create([
                     'id_abono'           => $abonoCabecera->id,
                     'id_credito'         => $credito->id,
                     'monto_aplicado_usd' => $descuento,
-                    'created_at'         => $fechaCredito
+                    'created_at'         => $fechaCredito,
+                    'updated_at'         => now(),
                 ]);
 
-                $deudaPendiente -= $descuento;
-                $credito->saldo_pendiente = round($deudaPendiente, 2);
-
-                if ($credito->saldo_pendiente <= 0) {
-                    $credito->saldo_pendiente = 0.00;
-                    $credito->estado = 'pagado';
-                }
-                $credito->save();
-
-                $nuevoRemanenteAnticipo = $disponibleAnticipo - $descuento;
-
-                if ($nuevoRemanenteAnticipo <= 0) {
-                    $anticipo->saldo_pendiente = 0.00;
-                    $anticipo->saldo_a_favor   = 0.00;
-                    $anticipo->estado = 'pagado';
-                } else {
-                    $anticipo->saldo_pendiente = -round($nuevoRemanenteAnticipo, 2);
-                    $anticipo->saldo_a_favor   = round($nuevoRemanenteAnticipo, 2);
-                }
-                $anticipo->save();
-
-                $montoADescontar = min((float) $cliente->saldo_a_favor, $descuento);
-                if ($montoADescontar > 0) {
-                    $cliente->decrement('saldo_a_favor', $montoADescontar);
-                }
+                $porDescontar = round($porDescontar - $descuento, 2);
             }
 
-            $gerentes = User::whereIn('role', ['admin', 'encargado'])->get();
+            $this->sincronizarSaldoAFavorCliente($cliente);
+            // 9. Notificación a admin y encargados del local
+            $gerentes = User::whereIn('role', ['admin', 'encargado'])
+                ->where(function ($q) use ($idLocal) {
+                    $q->where('role', 'admin')
+                        ->orWhereHas('locales', function ($q2) use ($idLocal) {
+                            $q2->where('local.id', $idLocal)
+                                ->where('users_has_local.status', 'Activo');
+                        });
+                })
+                ->get();
+
             $detalles = [
                 'titulo'  => '💸 Nueva Venta a Crédito Directo',
-                'mensaje' => "Se otorgó un crédito directo de {$montoUsd}$ a {$cliente->nombre}.",
-                'url'     => route('creditos.show', $cliente->id),
-                'icono'   => 'fas fa-hand-holding-usd text-info'
+                'mensaje' => "Se procesó un crédito directo por \${$montoSolicitado} (crédito neto: \${$montoCreditoNeto}) a {$cliente->nombre}.",
+                'url'     => route('creditos.show', ['id' => $cliente->id, 'local' => $idLocal]),
+                'icono'   => 'fas fa-hand-holding-usd text-info',
             ];
 
             foreach ($gerentes as $gerente) {
@@ -1522,439 +1067,337 @@ class CreditoController extends Controller
 
             DB::commit();
 
-            if ($credito->estado === 'pagado') {
-                $msj = 'Crédito directo a ' . $cliente->nombre . ' registrado y saldado automáticamente con su Saldo a Favor.';
-            } elseif ($deudaPendiente < $montoUsd) {
-                $msj = 'Crédito directo registrado a ' . $cliente->nombre . '. Se le aplicó saldo a favor. Restan $' . number_format($credito->saldo_pendiente, 2) . ' por pagar.';
+            if ($montoCreditoNeto <= 0 && $absorbidoFavor > 0) {
+                $msj = 'Operación cubierta en su totalidad ($' . number_format($absorbidoFavor, 2) . ') con el saldo a favor del local.';
+            } elseif ($absorbidoFavor > 0) {
+                $msj = 'Crédito directo de $' . number_format($montoSolicitado, 2) . ' registrado. Se aplicaron $'
+                    . number_format($absorbidoFavor, 2) . ' de saldo a favor en este local; saldo pendiente: $'
+                    . number_format($credito->saldo_pendiente, 2) . '.';
             } else {
-                $msj = 'Crédito directo de $' . number_format($montoUsd, 2) . ' a ' . $cliente->nombre . ' registrado con éxito.';
+                $msj = 'Crédito directo de $' . number_format($credito->saldo_pendiente, 2) . ' registrado con éxito.';
             }
 
             return redirect()->back()->with('success', $msj);
-
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
-            return redirect()->back()->with('error', 'Ocurrió un error al registrar el crédito directo: ' . $e->getMessage());
+            return redirect()->back()->withInput()->with('error', 'Ocurrió un error al registrar el crédito directo: ' . $e->getMessage());
         }
     }
 
     /**
      * Elimina únicamente el último crédito del cliente.
      */
+    
+
     public function destroy($id)
     {
-        if (
-            Gate::denies('gestionar-creditos-avanzado') &&
-            !auth()->user()->esAdmin()
-        ) {
+        $user = auth()->user();
+
+        if (!$user || (Gate::denies('gestionar-creditos-avanzado') && !$user->esAdmin())) {
             return redirect()->back()->with(
                 'error',
-                'No posee autorización suficiente para eliminar registros de crédito.'
+                'No posee autorización suficiente para gestionar o eliminar registros de crédito.'
             );
         }
 
         try {
-            DB::transaction(function () use ($id) {
-                $credito = Credito::query()
-                    ->with(['venta.detalles'])
-                    ->lockForUpdate()
-                    ->find($id);
+            $rescatado = DB::transaction(function () use ($id, $user) {
+                $credito = Credito::query()->lockForUpdate()->find($id);
 
                 if (!$credito) {
+                    throw new \Exception("No existe un crédito asociado al identificador [{$id}].");
+                }
+
+                if ($credito->estado === 'anticipo' || (float) $credito->saldo_a_favor > 0) {
                     throw new \Exception(
-                        "No existe un crédito asociado al identificador [{$id}]."
+                        'No se puede procesar un anticipo desde este flujo. Debe gestionarse desde el abono que lo generó.'
                     );
                 }
 
-                $cliente = Cliente::query()
-                    ->lockForUpdate()
-                    ->findOrFail($credito->id_cliente);
+                $venta = Venta::query()->lockForUpdate()->findOrFail($credito->id_venta);
+                $venta->load('detalles');
 
-                $venta = $credito->venta;
+                if ($credito->estado === 'anulado' || $venta->estado === 'anulada') {
+                    throw new \Exception('Este crédito ya fue anulado.');
+                }
 
-                if (!$venta || !$venta->id_caja) {
+                $idLocal = (int) $credito->id_local;
+                if ($idLocal <= 0) {
+                    throw new \Exception("El crédito #{$credito->id} no tiene un local válido asignado.");
+                }
+
+                if (!$user->esAdmin() && !in_array($idLocal, $user->idsLocalesActivos(), true)) {
+                    throw new \Exception('No tienes acceso al local de esta cuenta.');
+                }
+
+                $cliente = Cliente::query()->lockForUpdate()->findOrFail($credito->id_cliente);
+
+                // Solo el último crédito vivo de la cuenta (cliente + local)
+                $ultimoCreditoId = $this->obtenerUltimoCreditoId((int) $cliente->id, $idLocal);
+                if (!$ultimoCreditoId || (int) $credito->id !== (int) $ultimoCreditoId) {
                     throw new \Exception(
-                        "El crédito #{$credito->id} no posee una venta con caja válida asociada."
+                        'Operación denegada: solo se permite procesar el último crédito registrado para esta cuenta.'
                     );
                 }
 
-                $this->obtenerCajaAbiertaBloqueada($venta->id_caja);
+                // La caja de la venta debe seguir abierta
+                $cajaBloqueada = $this->obtenerCajaAbiertaBloqueada($venta->id_caja);
+                $cajaModelo    = Caja::find($cajaBloqueada->id);
 
-                $ultimoCreditoId = $this->obtenerUltimoCreditoId(
-                    (int) $cliente->id
-                );
-
-                if (!$ultimoCreditoId || (int) $credito->id !== $ultimoCreditoId) {
-                    throw new \Exception(
-                        'Operación denegada: solo se permite eliminar el último crédito registrado para este cliente.'
-                    );
+                $ahora = now();
+                $tasa  = (float) ($credito->tasa_cambio_origen ?: bcv_rate('USD'));
+                if ($tasa <= 0) {
+                    $tasa = (float) bcv_rate('USD');
                 }
 
-                if (
-                    $credito->estado === 'anticipo' ||
-                    (float) $credito->saldo_a_favor > 0
-                ) {
-                    throw new \Exception(
-                        'No se puede eliminar un anticipo directamente. Debe corregirse desde el abono que lo generó.'
-                    );
-                }
+                // 1. Dinero real que el cliente ya entregó asociado a este crédito
+                $totalAbonadoPrevio = round((float) AbonoDetalle::where('id_credito', $credito->id)
+                    ->whereHas('abono', fn ($q) => $q->where('estado', 'Realizado'))
+                    ->sum('monto_aplicado_usd'), 2);
 
-                /*
-                 * No mover aplicaciones de abonos pertenecientes a cajas cerradas.
-                 */
-                $tieneAbonosDeCajaCerrada = DB::table('abono_detalles as ad')
-                    ->join('abonos_credito as ac', 'ac.id', '=', 'ad.id_abono')
-                    ->leftJoin('cajas as c', 'c.id', '=', 'ac.id_caja')
-                    ->where('ad.id_credito', $credito->id)
-                    ->where(function ($query) {
-                        $query->whereRaw('LOWER(c.estado) = ?', ['cerrada'])
-                            ->orWhereNotNull('c.fecha_cierre')
-                            ->orWhereNull('c.id');
-                    })
-                    ->exists();
+                $pagoUsdVenta = round((float) ($venta->pago_usd_efectivo ?? 0), 2);
+                $pagoBsVenta  = round((float) ($venta->pago_bs_efectivo ?? 0), 2);
+                $pagoBsEnUsd  = ($pagoBsVenta > 0 && $tasa > 0) ? round($pagoBsVenta / $tasa, 2) : 0.00;
 
-                if ($tieneAbonosDeCajaCerrada) {
-                    throw new \Exception(
-                        'No se puede eliminar este crédito porque tiene abonos asociados a una caja cerrada o inválida.'
-                    );
-                }
+                $dineroARescatar = round($pagoUsdVenta + $pagoBsEnUsd + $totalAbonadoPrevio, 2);
 
-                $detallesAbono = AbonoDetalle::query()
-                    ->where('id_credito', $credito->id)
-                    ->lockForUpdate()
-                    ->get();
-
-                foreach ($detallesAbono as $detalle) {
-                    $montoAbonado = round(
-                        (float) $detalle->monto_aplicado_usd,
-                        2
-                    );
-
-                    $abono = AbonoCredito::query()
-                        ->lockForUpdate()
-                        ->find($detalle->id_abono);
-
-                    if (!$abono || $abono->estado !== 'Realizado') {
-                        throw new \Exception(
-                            'Se encontró un detalle de abono inválido o anulado asociado al crédito.'
-                        );
-                    }
-
-                    $this->obtenerCajaAbiertaBloqueada($abono->id_caja);
-
-                    $detalle->delete();
-
-                    if ($montoAbonado <= 0.00001) {
+                // 2. Devolver stock solo si la venta tuvo mercancía
+                foreach ($venta->detalles as $detalleVenta) {
+                    if (!$detalleVenta->id_insumo || (float) $detalleVenta->cantidad <= 0) {
                         continue;
                     }
 
-                    $montoRestante = $montoAbonado;
+                    $localStock = (int) ($venta->id_local ?: $idLocal);
 
-                    $creditosDestino = Credito::query()
-                        ->where('id_cliente', $cliente->id)
-                        ->where('id', '!=', $credito->id)
-                        ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
-                        ->where('saldo_pendiente', '>', 0)
-                        ->orderBy('id', 'asc')
+                    $existencia = InsumosC::query()
+                        ->where('id_insumo', $detalleVenta->id_insumo)
+                        ->where('id_local', $localStock)
                         ->lockForUpdate()
-                        ->get();
+                        ->first();
 
-                    foreach ($creditosDestino as $creditoDestino) {
-                        if ($montoRestante <= 0.00001) {
-                            break;
-                        }
-
-                        $saldoDestino = round(
-                            (float) $creditoDestino->saldo_pendiente,
-                            2
-                        );
-
-                        $montoAplicado = round(
-                            min($saldoDestino, $montoRestante),
-                            2
-                        );
-
-                        if ($montoAplicado <= 0.00001) {
-                            continue;
-                        }
-
-                        AbonoDetalle::create([
-                            'id_abono' => $abono->id,
-                            'id_credito' => $creditoDestino->id,
-                            'monto_aplicado_usd' => $montoAplicado,
-                            'created_at' => now(),
-                            'updated_at' => now(),
+                    if ($existencia) {
+                        $existencia->increment('cantidad', (float) $detalleVenta->cantidad);
+                    } else {
+                        InsumosC::create([
+                            'id_insumo' => $detalleVenta->id_insumo,
+                            'id_local'  => $localStock,
+                            'cantidad'  => (float) $detalleVenta->cantidad,
                         ]);
-
-                        $nuevoSaldo = round(
-                            $saldoDestino - $montoAplicado,
-                            2
-                        );
-
-                        $creditoDestino->saldo_pendiente = max(0, $nuevoSaldo);
-
-                        if ($creditoDestino->saldo_pendiente <= 0.00001) {
-                            $creditoDestino->saldo_pendiente = 0.00;
-                            $creditoDestino->estado = 'pagado';
-
-                            if ($creditoDestino->venta) {
-                                $creditoDestino->venta->update([
-                                    'estado_pago' => 'Pagado',
-                                ]);
-                            }
-                        }
-
-                        $creditoDestino->updated_at = now();
-                        $creditoDestino->save();
-
-                        $montoRestante = round(
-                            $montoRestante - $montoAplicado,
-                            2
-                        );
-                    }
-
-                    if ($montoRestante > 0.00001) {
-                        $anticipo = Credito::query()
-                            ->where('id_cliente', $cliente->id)
-                            ->where('estado', 'anticipo')
-                            ->orderBy('id', 'asc')
-                            ->lockForUpdate()
-                            ->first();
-
-                        if ($anticipo) {
-                            /*
-                             * monto_inicial permanece intacto.
-                             */
-                            $nuevoSaldoFavor = round(
-                                (float) $anticipo->saldo_a_favor + $montoRestante,
-                                2
-                            );
-
-                            $anticipo->saldo_a_favor = $nuevoSaldoFavor;
-                            $anticipo->saldo_pendiente = -$nuevoSaldoFavor;
-                            $anticipo->updated_at = now();
-                            $anticipo->save();
-
-                            AbonoDetalle::create([
-                                'id_abono' => $abono->id,
-                                'id_credito' => $anticipo->id,
-                                'monto_aplicado_usd' => $montoRestante,
-                                'created_at' => now(),
-                                'updated_at' => now(),
-                            ]);
-                        } else {
-                            $ventaAnticipo = new Venta();
-                            $ventaAnticipo->codigo_factura =
-                                'ANT-' . strtoupper(Str::random(6));
-                            $ventaAnticipo->id_cliente = $cliente->id;
-                            $ventaAnticipo->id_user = $abono->id_user;
-                            $ventaAnticipo->id_local =
-                                auth()->user()->id_local ?? 1;
-                            $ventaAnticipo->id_caja = $abono->id_caja;
-                            $ventaAnticipo->pago_usd_efectivo = 0.00;
-                            $ventaAnticipo->pago_bs_efectivo = 0.00;
-                            $ventaAnticipo->monto_credito_usd = 0.00;
-                            $ventaAnticipo->total_usd = 0.00;
-                            $ventaAnticipo->estado = 'completada';
-                            $ventaAnticipo->observacion =
-                                "Respaldo de saldo a favor por eliminación del crédito #{$credito->id}.";
-                            $ventaAnticipo->save();
-
-                            $anticipoNuevo = Credito::create([
-                                'id_cliente' => $cliente->id,
-                                'id_venta' => $ventaAnticipo->id,
-                                'monto_inicial' => $montoRestante,
-                                'saldo_pendiente' => -$montoRestante,
-                                'saldo_a_favor' => $montoRestante,
-                                'fecha_vencimiento' => now(),
-                                'estado' => 'anticipo',
-                            ]);
-
-                            AbonoDetalle::create([
-                                'id_abono' => $abono->id,
-                                'id_credito' => $anticipoNuevo->id,
-                                'monto_aplicado_usd' => $montoRestante,
-                                'created_at' => now(),
-                                'updated_at' => now(),
-                            ]);
-                        }
                     }
                 }
 
+                // 3. Anular venta y crédito (los AbonoDetalle se conservan como historial)
+                $venta->update([
+                    'estado'      => 'anulada',
+                    'observacion' => trim(($venta->observacion ?? '') . " [Venta anulada por eliminación del crédito #{$credito->id}]"),
+                    'updated_at'  => $ahora,
+                ]);
+
+                $credito->update([
+                    'saldo_pendiente' => 0.00,
+                    'saldo_a_favor'   => 0.00,
+                    'estado'          => 'anulado',
+                    'updated_at'      => $ahora,
+                ]);
+
+                // 4. Intereses: se marcan, no se borran
                 DB::table('credito_intereses')
                     ->where('id_credito', $credito->id)
-                    ->delete();
-
-                DB::table('caja_movimientos')
-                    ->where('id_credito', $credito->id)
+                    ->where('estado', 'aplicado')
                     ->update([
-                        'id_credito' => null,
+                        'estado'      => 'anulado',
                         'observacion' => DB::raw(
-                            "CONCAT(COALESCE(observacion, ''), ' [Crédito #{$credito->id} Eliminado]')"
+                            "CONCAT(COALESCE(observacion, ''), ' | ANULADO: eliminación del crédito #{$credito->id}')"
                         ),
                     ]);
 
-                if ($venta) {
-                    $pagoEfectivoUsd = (float) ($venta->pago_usd_efectivo ?? 0);
-                    $pagoEfectivoBs = (float) ($venta->pago_bs_efectivo ?? 0);
+                // 5. Rescatar el dinero (FIFO sobre deudas vivas y el resto a anticipo)
+                if ($dineroARescatar > 0) {
+                    $abonoRescate = AbonoCredito::create([
+                        'id_cliente'        => $cliente->id,
+                        'id_user'           => $user->id,
+                        'id_caja'           => $cajaBloqueada->id,
+                        'id_local'          => $idLocal,
+                        'monto_total_usd'   => $dineroARescatar,
+                        'pago_usd_efectivo' => 0.00,
+                        'pago_bs_efectivo'  => 0.00,
+                        'pago_punto_bs'     => 0.00,
+                        'pago_pagomovil_bs' => 0.00,
+                        'detalles'          => "RESCATE POR ANULACION DE CREDITO #{$credito->id} (Venta {$venta->codigo_factura})",
+                        'estado'            => 'Realizado',
+                        'registrado_en'     => $ahora,
+                        'created_at'        => $ahora,
+                        'updated_at'        => $ahora,
+                    ]);
 
-                    if ($pagoEfectivoUsd > 0 || $pagoEfectivoBs > 0) {
-                        $venta->update([
-                            'monto_credito_usd' => 0.00,
-                            'total_usd' => max(
-                                0,
-                                round(
-                                    (float) $venta->total_usd -
-                                    (float) $credito->monto_inicial,
-                                    2
-                                )
-                            ),
-                            'observacion' => trim(
-                                ($venta->observacion ?? '') .
-                                " [Crédito #{$credito->id} eliminado - Venta ajustada]"
-                            ),
-                        ]);
-                    } else {
-                        if ($venta->detalles && $venta->detalles->isNotEmpty()) {
-                            foreach ($venta->detalles as $detalleVenta) {
-                                if (!$detalleVenta->id_insumo) {
-                                    continue;
-                                }
+                    $excedente = $this->aplicarFIFO($cliente->id, $idLocal, $dineroARescatar, $abonoRescate);
 
-                                $existencia = InsumosC::query()
-                                    ->where('id_insumo', $detalleVenta->id_insumo)
-                                    ->where('id_local', $venta->id_local)
-                                    ->lockForUpdate()
-                                    ->first();
-
-                                if ($existencia) {
-                                    $existencia->increment(
-                                        'cantidad',
-                                        $detalleVenta->cantidad
-                                    );
-                                } else {
-                                    InsumosC::create([
-                                        'id_insumo' => $detalleVenta->id_insumo,
-                                        'id_local' => $venta->id_local,
-                                        'cantidad' => $detalleVenta->cantidad,
-                                    ]);
-                                }
-                            }
-                        }
-
-                        if (class_exists(Correlativo::class)) {
-                            Correlativo::where('venta_id', $venta->id)->update([
-                                'venta_id' => null,
-                                'estado' => 'disponible',
-                            ]);
-                        }
-
-                        $venta->delete();
+                    if ($excedente > 0) {
+                        $this->crearOSumarAnticipo($cliente, $idLocal, $cajaModelo, $excedente);
                     }
                 }
 
-                $credito->delete();
+                // 6. Desvincular movimientos de caja del crédito
+                DB::table('caja_movimientos')
+                    ->where('id_credito', $credito->id)
+                    ->update([
+                        'id_credito'  => null,
+                        'observacion' => DB::raw(
+                            "CONCAT(COALESCE(observacion, ''), ' [Crédito #{$credito->id} Anulado/Eliminado]')"
+                        ),
+                    ]);
 
-                $this->sincronizarSaldoAFavorCliente($cliente);
+                return $dineroARescatar;
             }, 3);
 
-            return redirect()->back()->with(
-                'success',
-                'Crédito eliminado y balance de cartera ajustado correctamente.'
-            );
+            $msg = 'Crédito anulado correctamente.';
+            if ($rescatado > 0) {
+                $msg .= ' Se reasignaron $' . number_format($rescatado, 2) . ' pagados por el cliente.';
+            }
+
+            return redirect()->back()->with('success', $msg);
         } catch (\Throwable $e) {
-            return redirect()->back()->with(
-                'error',
-                'Ocurrió un problema: ' . $e->getMessage()
-            );
+            return redirect()->back()->with('error', 'Ocurrió un problema: ' . $e->getMessage());
         }
     }
 
     public function historialPorFecha(Request $request, $id)
     {
+        Gate::authorize('ver-creditos');
+
         $request->validate([
             'fecha_inicio' => 'required|date',
             'fecha_fin'    => 'required|date|after_or_equal:fecha_inicio',
         ]);
 
-        $fechaInicio = $request->fecha_inicio . ' 00:00:00';
-        $fechaFin = $request->fecha_fin . ' 23:59:59';
-
         $cliente = Cliente::findOrFail($id);
+        $idLocal = $this->resolverLocal($request, $cliente);
+        $local   = Local::find($idLocal);
 
-        // 1. Abonos realizados en el periodo
-        $abonosPeriodo = AbonoCredito::where('id_cliente', $id)
-            ->whereBetween('created_at', [$fechaInicio, $fechaFin])
-            ->with(['detalles.credito'])
+        $desde = Carbon::parse($request->fecha_inicio)->startOfDay();
+        $hasta = Carbon::parse($request->fecha_fin)->endOfDay();
+
+        $creditosCuenta = Credito::where('id_cliente', $cliente->id)
+            ->where('id_local', $idLocal)
+            ->with('venta.detalles.insumo')
+            ->get()
+            ->reject(fn ($c) => $c->estado === 'anulado' || optional($c->venta)->estado === 'anulada');
+
+        $idsVivos    = $creditosCuenta->pluck('id')->all();
+        $movimientos = collect();
+
+        // Créditos otorgados en el periodo (sin anticipos)
+        foreach ($creditosCuenta as $c) {
+            $venta = $c->venta;
+            $esAnt = $c->estado === 'anticipo' || str_starts_with((string) optional($venta)->codigo_factura, 'ANT-');
+            if ($esAnt || !$c->created_at->between($desde, $hasta)) continue;
+
+            $movimientos->push([
+                'fecha' => $c->created_at, 'tipo' => 'CREDITO', 'etiqueta' => 'CRÉDITO', 'clase' => 'credito',
+                'titulo' => optional($venta)->codigo_factura ?? ('CRD-' . $c->id),
+                'productos' => ($venta && $venta->detalles->isNotEmpty())
+                    ? $venta->detalles->map(fn ($d) => (optional($d->insumo)->producto ?? 'Producto N/A') . ' x' . $d->cantidad)->all()
+                    : [],
+                'nota' => optional($venta)->observacion,
+                'monto' => (float) $c->monto_inicial, 'signo' => '+',
+            ]);
+        }
+
+        // Indexaciones del periodo
+        $intereses = CreditoInteres::whereIn('id_credito', $idsVivos)
+            ->where('estado', 'aplicado')
+            ->whereBetween('aplicado_en', [$desde, $hasta])
             ->get();
 
-        // 2. Intereses / Indexaciones aplicadas estrictamente en el periodo
-        $interesesPeriodo = CreditoInteres::whereHas('credito', function($q) use ($id) {
-                $q->where('id_cliente', $id);
-            })
-            ->whereBetween('aplicado_en', [$fechaInicio, $fechaFin])
-            ->with(['credito'])
+        foreach ($intereses as $i) {
+            $movimientos->push([
+                'fecha' => Carbon::parse($i->aplicado_en), 'tipo' => 'INDEXACION', 'etiqueta' => 'AJUSTE', 'clase' => 'interes',
+                'titulo' => "Indexación por inflación ({$i->porcentaje}%)", 'productos' => [], 'nota' => $i->observacion,
+                'monto' => (float) $i->monto_interes, 'signo' => '+',
+            ]);
+        }
+
+        // Abonos del periodo: lo aplicado a deudas vivas y el excedente que pasó a saldo a favor
+        $abonos = AbonoCredito::where('id_cliente', $cliente->id)
+            ->where('id_local', $idLocal)
+            ->where('estado', 'Realizado')
+            ->whereBetween('created_at', [$desde, $hasta])
+            ->with('detalles')
             ->get();
 
-        // 3. Recopilar IDs de créditos activos en el rango
-        $idsCreditosActivos = Credito::where('id_cliente', $id)
-            ->whereBetween('created_at', [$fechaInicio, $fechaFin])
-            ->pluck('id')
-            ->toArray();
+        $pagos = 0.0; $internos = 0.0; $favorGenerado = 0.0;
 
-        foreach ($abonosPeriodo as $abono) {
-            $detallesRelacion = $abono->detalles()->get();
-                
-                if ($detallesRelacion->isNotEmpty()) {
-                    foreach ($detallesRelacion as $detalle) {
-                        if ($detalle->id_credito) {
-                            $idsCreditosActivos[] = $detalle->id_credito;
-                        }
-                    }
+        foreach ($abonos as $a) {
+            $detallesAbono = $a->getRelation('detalles');
+            $aplicadoVivo  = round((float) $detallesAbono->whereIn('id_credito', $idsVivos)->sum('monto_aplicado_usd'), 2);
+            $aplicadoTotal = round((float) $detallesAbono->sum('monto_aplicado_usd'), 2);
+            $excedente     = max(0.0, round((float) $a->monto_total_usd - $aplicadoTotal, 2));
+            $interno       = $a->esInterno();
+            $textoAbono    = $a->getAttributes()['detalles'] ?? null;
+
+            if ($aplicadoVivo > 0) {
+                if ($interno) {
+                    $internos += $aplicadoVivo;
+                } else {
+                    $pagos += $aplicadoVivo;
                 }
+
+                $movimientos->push([
+                    'fecha'     => $a->created_at,
+                    'tipo'      => $interno ? 'INTERNO' : 'ABONO',
+                    'etiqueta'  => $interno ? 'CRUCE / AJUSTE' : 'ABONO / PAGO',
+                    'clase'     => $interno ? 'anticipo' : 'abono',
+                    'titulo'    => $interno ? 'Movimiento interno (saldo a favor / ajuste)' : 'Abono / pago recibido',
+                    'productos' => [],
+                    'nota'      => $textoAbono,
+                    'monto'     => $aplicadoVivo,
+                    'signo'     => '-',
+                ]);
+            }
+
+            if ($excedente > 0) {
+                $favorGenerado += $excedente;
+
+                $movimientos->push([
+                    'fecha'     => $a->created_at,
+                    'tipo'      => 'SALDO_FAVOR',
+                    'etiqueta'  => 'SALDO A FAVOR',
+                    'clase'     => 'anticipo',
+                    'titulo'    => 'Excedente acreditado como saldo a favor',
+                    'productos' => [],
+                    'nota'      => $textoAbono,
+                    'monto'     => $excedente,
+                    'signo'     => '',
+                ]);
+            }
         }
 
-        foreach ($interesesPeriodo as $interes) {
-            if ($interes->id_credito) $idsCreditosActivos[] = $interes->id_credito;
-        }
+        $creditosPeriodo = (float) $movimientos->where('tipo', 'CREDITO')->sum('monto');
+        $indexaciones    = (float) $intereses->sum('monto_interes');
 
-        $idsCreditosActivos = array_unique($idsCreditosActivos);
+        $resumenPeriodo = [
+            'creditos'        => $creditosPeriodo,
+            'indexaciones'    => $indexaciones,
+            'pagos'           => round($pagos, 2),
+            'internos'        => round($internos, 2),
+            'favor_generado'  => round($favorGenerado, 2),
+            'variacion'       => round($creditosPeriodo + $indexaciones - $pagos - $internos, 2),
+            'deuda_actual'    => round((float) $creditosCuenta->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])->sum('saldo_pendiente'), 2),
+            'favor_actual'    => round((float) $creditosCuenta->where('estado', 'anticipo')->sum('saldo_a_favor'), 2),
+        ];
 
-        // 4. Obtener créditos con sus relaciones filtradas por fecha
-        $creditos = Credito::whereIn('id', $idsCreditosActivos)
-            ->with([
-                'venta.detalles.insumo',
-                'intereses' => function($q) use ($fechaInicio, $fechaFin) {
-                    $q->whereBetween('aplicado_en', [$fechaInicio, $fechaFin])
-                      ->where('estado', 'aplicado');
-                },
-                'abonos'
-            ])
-            ->orderBy('created_at', 'desc')
-            ->get();
+        $movimientos = $movimientos->sortBy(fn ($m) => $m['fecha']->timestamp)->values();
 
-        // 5. Totales precisos para el Resumen
-        $montoTotalCreditos = Credito::where('id_cliente', $id)
-            ->whereBetween('created_at', [$fechaInicio, $fechaFin])
-            ->sum('monto_inicial');
-
-        // IMPORTANTE: Ajusta aquí 'monto_abonado' al nombre real de la columna en tu BD (ej. monto_aplicado)
-        $totalAbonadoPeriodo = $abonosPeriodo->where('estado', 'Realizado')->sum(function($a) {
-            return $a->monto_total_usd ?? 0;
-        });
-
-        $totalInteresesPeriodo = $interesesPeriodo->where('estado', 'aplicado')->sum('monto_interes');
-
-        $empresa = Local::first();
+        $fechaInicio = $desde->toDateString();
+        $fechaFin    = $hasta->toDateString();
+        $empresa     = Local::first();
 
         $pdf = Pdf::loadView('creditos.historial_fechas', compact(
-            'cliente', 'creditos', 'abonosPeriodo', 'interesesPeriodo',
-            'fechaInicio', 'fechaFin', 'montoTotalCreditos', 
-            'totalAbonadoPeriodo', 'totalInteresesPeriodo', 'empresa'
+            'cliente', 'local', 'movimientos', 'resumenPeriodo', 'fechaInicio', 'fechaFin', 'empresa'
         ));
-
         $pdf->setPaper('a4', 'portrait');
-        return $pdf->stream('estado_cuenta.pdf');
+
+        return $pdf->stream('historial_' . $cliente->identificacion . '.pdf');
     }
 
   
@@ -2015,44 +1458,34 @@ class CreditoController extends Controller
      * estado es ENUM('Realizado', 'Anulado'), por eso se consulta
      * explícitamente el único estado editable/anulable.
      */
-    protected function obtenerUltimoAbonoOperativoId(?int $idCliente): ?int
+    private function obtenerUltimoAbonoOperativoId(int $clienteId, int $idLocal): ?int
     {
-        if (!$idCliente) {
-            return null;
-        }
-
-        $id = AbonoCredito::query()
-            ->where('id_cliente', $idCliente)
+        return AbonoCredito::where('id_cliente', $clienteId)
+            ->where('id_local', $idLocal)
             ->where('estado', 'Realizado')
+            ->where(function ($q) {
+                $q->where('pago_usd_efectivo', '>', 0)
+                    ->orWhere('pago_bs_efectivo', '>', 0)
+                    ->orWhere('pago_punto_bs', '>', 0)
+                    ->orWhere('pago_pagomovil_bs', '>', 0);
+            })
             ->orderByDesc('id')
             ->value('id');
-
-        return $id !== null ? (int) $id : null;
     }
 
     /**
-     * Obtiene el último crédito creado para el cliente.
-     * Anticipos incluidos: son movimientos financieros posteriores
-     * y deben impedir borrar un crédito anterior.
+     * Último crédito VIVO de la cuenta (cliente, local).
+     * Excluye anticipos (su id no es cronológico: una sola fila se reutiliza)
+     * y créditos ya anulados/eliminados (venta anulada).
      */
-    protected function obtenerUltimoCreditoId(?int $idCliente, bool $conBloqueo = false): ?int
+    private function obtenerUltimoCreditoId(int $clienteId, int $idLocal): ?int
     {
-        if (!$idCliente) {
-            return null;
-        }
-
-        $query = Credito::query()
-            ->where('id_cliente', $idCliente)
-            ->orderByDesc('created_at')
-            ->orderByDesc('id'); // Criterio de desempate si coinciden en fecha/hora exacta
-
-        if ($conBloqueo) {
-            $query->lockForUpdate();
-        }
-
-        $id = $query->value('id');
-
-        return $id !== null ? (int) $id : null;
+        return Credito::where('id_cliente', $clienteId)
+            ->where('id_local', $idLocal)
+            ->where('estado', '!=', 'anticipo')
+            ->whereDoesntHave('venta', fn ($q) => $q->where('estado', 'anulada'))
+            ->orderByDesc('id')
+            ->value('id');
     }
 
     /**
@@ -2071,6 +1504,14 @@ class CreditoController extends Controller
 
         $cliente->updated_at = now();
         $cliente->save();
+    }
+
+    private function saldoAFavorDeCuenta(int $clienteId, int $idLocal): float
+    {
+        return (float) Credito::where('id_cliente', $clienteId)
+            ->where('id_local', $idLocal)
+            ->where('estado', 'anticipo')
+            ->sum('saldo_a_favor');
     }
 
     public function cobranzaAlertas(Request $request)
@@ -2229,27 +1670,51 @@ class CreditoController extends Controller
         return $pdf->stream("Notificacion_Cobranza_{$cliente->identificacion}.pdf");
     }
 
-    private function resolverLocal(Request $request): int
+    private function resolverLocal(Request $request, ?Cliente $cliente = null): int
     {
         $user = auth()->user();
 
         if ($user->esAdmin()) {
-            if (!$request->filled('id_local')) {
-                throw new \RuntimeException('Debes seleccionar un local.');
+            $idLocal = (int) ($request->input('id_local') ?: $request->input('local', 0));
+
+            if ($idLocal > 0) {
+                $existe = Local::where('id', $idLocal)->where('tipo', 'LOCAL')->exists();
+                if (!$existe) {
+                    abort(422, 'Debes seleccionar un local válido.');
+                }
+                return $idLocal;
             }
-            return (int) $request->id_local;
+
+            // Sin local explícito: primer local con créditos del cliente, o primer LOCAL
+            if ($cliente) {
+                $primero = Credito::where('id_cliente', $cliente->id)
+                    ->whereIn('id_local', Local::where('tipo', 'LOCAL')->pluck('id'))
+                    ->orderBy('id_local')
+                    ->value('id_local');
+                if ($primero) {
+                    return (int) $primero;
+                }
+            }
+
+            $primero = Local::where('tipo', 'LOCAL')->orderBy('id')->value('id');
+            if (!$primero) {
+                abort(422, 'No hay locales tipo LOCAL configurados.');
+            }
+            return (int) $primero;
         }
 
-        $ids = $user->idsLocalesActivos();
-
-        if ($request->filled('id_local') && in_array((int) $request->id_local, $ids, true)) {
-            return (int) $request->id_local;
-        }
-        if (count($ids) === 1) {
-            return (int) $ids[0];
+        // No admin
+        $locales = $user->idsLocalesActivos();
+        if (count($locales) === 1) {
+            return (int) $locales[0];
         }
 
-        throw new \RuntimeException('No se pudo determinar el local. Selecciona uno.');
+        $idLocal = (int) $request->input('local', 0);
+        if ($idLocal > 0 && in_array($idLocal, $locales, true)) {
+            return $idLocal;
+        }
+
+        abort(403, 'No tienes un local asignado o el local indicado no es válido.');
     }
 
     private function verificarAccesoLocalAbono(AbonoCredito $abono): int
@@ -2263,5 +1728,233 @@ class CreditoController extends Controller
         }
 
         return (int) $caja->id_local;
+    }
+
+    /**
+     * Aplica un monto por FIFO dentro de una cuenta (cliente, local).
+     * Estados: pendiente, vencido, revalorizado; saldo > 0.
+     * Devuelve el excedente que no alcanzó a cubrir deuda.
+     */
+    private function aplicarFIFO(int $clienteId, int $idLocal, float $monto, AbonoCredito $abono): float
+    {
+        return app(CreditoService::class)->aplicarFIFO($clienteId, $idLocal, $monto, $abono);
+    }
+
+    /**
+     * Reutiliza el anticipo de la cuenta (cliente, local) o crea uno nuevo.
+     * Un solo anticipo por cuenta (C3). monto_inicial = 0 siempre.
+     */
+    private function crearOSumarAnticipo(Cliente $cliente, int $idLocal, ?Caja $caja, float $monto): Credito
+    {
+        return app(CreditoService::class)->acreditarAnticipo((int) $cliente->id, $idLocal, $monto, $caja?->id);
+
+    }
+
+    public function bloquearCredito(Request $request, $id)
+    {
+        Gate::authorize('gestionar-creditos-avanzado'); // admin + encargado
+
+        $request->validate([
+            'motivo' => 'required|string|max:255',
+        ]);
+
+        try {
+            $cliente = DB::transaction(function () use ($request, $id) {
+                $cliente = Cliente::lockForUpdate()->findOrFail($id);
+                $cliente->credito_bloqueado = true;
+                $cliente->bloqueado_por = auth()->id();
+                $cliente->bloqueado_en = now();
+                $cliente->motivo_bloqueo = $request->motivo;
+                $cliente->save();
+                return $cliente;
+            });
+
+            $this->notificarBloqueoCredito($cliente, 'bloqueado');
+
+            return back()->with('success', 'Crédito bloqueado correctamente.');
+        } catch (\Exception $e) {
+            return back()->with('error', 'Error al bloquear el crédito: ' . $e->getMessage());
+        }
+    }
+
+    public function desbloquearCredito(Request $request, $id)
+    {
+        Gate::authorize('gestionar-creditos-avanzado'); // admin + encargado
+
+        $request->validate([
+            'motivo' => 'required|string|max:255',
+        ]);
+
+        try {
+            $cliente = DB::transaction(function () use ($request, $id) {
+                $cliente = Cliente::lockForUpdate()->findOrFail($id);
+                $cliente->credito_bloqueado = false;
+                $cliente->bloqueado_por = auth()->id();
+                $cliente->bloqueado_en = now();
+                $cliente->motivo_bloqueo = 'Desbloqueado: ' . $request->motivo;
+                $cliente->save();
+                return $cliente;
+            });
+
+            $this->notificarBloqueoCredito($cliente, 'desbloqueado');
+
+            return back()->with('success', 'Crédito desbloqueado correctamente.');
+        } catch (\Exception $e) {
+            return back()->with('error', 'Error al desbloquear el crédito: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Notifica a admin (todos) + encargados de los locales donde el cliente tiene deuda.
+     */
+    private function notificarBloqueoCredito(Cliente $cliente, string $accion): void
+    {
+        $localesConDeuda = Credito::where('id_cliente', $cliente->id)
+            ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
+            ->pluck('id_local')
+            ->unique();
+
+        $gerentes = User::whereIn('role', ['admin', 'encargado'])
+            ->where(function ($q) use ($localesConDeuda) {
+                $q->where('role', 'admin')
+                  ->orWhereHas('locales', function ($q2) use ($localesConDeuda) {
+                      $q2->whereIn('local.id', $localesConDeuda)
+                         ->where('users_has_local.status', 'Activo');
+                  });
+            })
+            ->get();
+
+        $detalles = [
+            'titulo'  => $accion === 'bloqueado' ? '🔒 Crédito Bloqueado' : '🔓 Crédito Desbloqueado',
+            'mensaje' => "El crédito de {$cliente->nombre} fue {$accion}.",
+            'url'     => route('creditos.show', $cliente->id),
+            'icono'   => $accion === 'bloqueado' ? 'fas fa-lock text-danger' : 'fas fa-lock-open text-success',
+        ];
+
+        foreach ($gerentes as $gerente) {
+            $gerente->notify(new AlertaSistemaNotification($detalles));
+        }
+    }
+
+    public function resumenCliente(Request $request, $id)
+    {
+        Gate::authorize('ver-creditos');
+
+        $cliente = Cliente::findOrFail($id);
+        $user    = auth()->user();
+
+        $limite = round((float) ($cliente->limite_credito ?? 0), 2);
+
+        // Deuda global (todos los locales) — misma regla que registrarCreditoDirecto
+        $deuda = round((float) Credito::where('id_cliente', $cliente->id)
+            ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado'])
+            ->sum('saldo_pendiente'), 2);
+
+        // Saldo a favor por local (solo anticipos con saldo)
+        $favorQuery = Credito::where('id_cliente', $cliente->id)
+            ->where('estado', 'anticipo')
+            ->where('saldo_a_favor', '>', 0);
+
+        if (!$user->esAdmin()) {
+            $favorQuery->whereIn('id_local', $user->idsLocalesActivos());
+        }
+
+        $favorPorLocal = $favorQuery
+            ->selectRaw('id_local, SUM(saldo_a_favor) as saldo')
+            ->groupBy('id_local')
+            ->pluck('saldo', 'id_local')
+            ->map(fn ($v) => round((float) $v, 2));
+
+        $idLocal = (int) $request->input('id_local', 0);
+        if ($idLocal > 0 && !$user->esAdmin()
+            && !in_array($idLocal, array_map('intval', $user->idsLocalesActivos()), true)) {
+            return response()->json(['success' => false, 'error' => 'No tienes acceso a ese local.'], 403);
+        }
+
+        $saldoFavor = $idLocal > 0 ? (float) ($favorPorLocal[$idLocal] ?? 0) : 0.0;
+
+        $deudaNeta  = max(0, round($deuda - $saldoFavor, 2));
+        $disponible = max(0, round($limite - $deudaNeta, 2));
+
+        return response()->json([
+            'success' => true,
+            'cliente' => [
+                'id'                => $cliente->id,
+                'nombre'            => $cliente->nombre,
+                'identificacion'    => $cliente->identificacion,
+                'limite_credito'    => $limite,
+                'credito_bloqueado' => (bool) $cliente->credito_bloqueado,
+                'motivo_bloqueo'    => $cliente->motivo_bloqueo,
+            ],
+            'deuda_total'      => $deuda,
+            'saldo_favor'      => $saldoFavor,          // del local seleccionado
+            'favor_por_local'  => $favorPorLocal,       // para mostrar desglose en el modal
+            'deuda_neta'       => $deudaNeta,
+            'disponible'       => $disponible,
+        ]);
+    }
+
+
+    private function revertirDetallesYAnticipoDeAbono(AbonoCredito $abono): void
+    {
+        $ligadoAAnulado = AbonoDetalle::where('id_abono', $abono->id)
+            ->whereHas('credito', fn ($q) => $q->where('estado', 'anulado'))
+            ->exists();
+
+        if ($ligadoAAnulado) {
+            throw new \Exception(
+                'No se puede anular ni editar este abono: parte de su monto se aplicó a un crédito que fue anulado y ese dinero ya fue reasignado.'
+            );
+        }
+
+        $aplicadoACreditos = round((float) AbonoDetalle::where('id_abono', $abono->id)->sum('monto_aplicado_usd'), 2);
+        $excedentePrevio = max(0.0, round((float) $abono->monto_total_usd - $aplicadoACreditos, 2));
+
+        AbonoDetalle::where('id_abono', $abono->id)->delete();
+
+        if ($excedentePrevio > 0) {
+            app(CreditoService::class)->debitarAnticipo((int) $abono->id_cliente, (int) $abono->id_local, $excedentePrevio);
+        }
+    }
+
+    private function recalcularCreditosCuenta(int $clienteId, int $idLocal): void
+    {
+        $servicio = app(CreditoService::class);
+
+        $creditosAfectados = Credito::where('id_cliente', $clienteId)
+            ->where('id_local', $idLocal)
+            ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado', 'pagado'])
+            ->whereDoesntHave('venta', fn ($q) => $q->where('estado', 'anulada'))
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($creditosAfectados as $credito) {
+            $saldoReal = round($servicio->calcularSaldoReal($credito->id), 2);
+            $credito->saldo_pendiente = max(0.0, $saldoReal);
+
+            if ($credito->saldo_pendiente <= 0) {
+                $credito->estado = 'pagado';
+            } elseif ($credito->estado === 'pagado') {
+                $credito->estado = ($credito->fecha_vencimiento && now()->startOfDay()->gt($credito->fecha_vencimiento))
+                    ? 'vencido'
+                    : 'pendiente';
+            }
+
+            $credito->save();
+        }
+    }
+
+    private function validarVentanaEdicionEncargado(AbonoCredito $abono, $user): void
+    {
+        if ($user->esAdmin()) {
+            return;
+        }
+
+        if ($user->hasRole(User::ROLE_ENCARGADO)) {
+            $referenciaTiempo = $abono->registrado_en ?? $abono->created_at;
+            if ($referenciaTiempo && Carbon::parse($referenciaTiempo)->diffInHours(now()) > 48) {
+                throw new \Exception('El encargado solo puede editar abonos dentro de las primeras 48 horas.');
+            }
+        }
     }
 }

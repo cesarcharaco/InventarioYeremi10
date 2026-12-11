@@ -7,6 +7,7 @@ use App\Models\DetalleVenta;
 use App\Models\ModeloVenta;
 use App\Models\Categoria;
 use App\Models\Credito;
+use App\Services\CreditoService;
 use App\Models\Insumos;
 use App\Models\InsumosC;
 use App\Models\Cliente;
@@ -167,10 +168,11 @@ public function create()
     ->get();
 
     $clientes = Cliente::where('activo', 'activo')
-        ->withSum(['creditos as saldo_pendiente_total' => function($q) {
-            $q->where('estado', 'pendiente');
-        }], 'saldo_pendiente')
-        ->get();
+    ->withSum(['creditos as saldo_pendiente_total' => function ($q) use ($local) {
+        $q->where('id_local', $local->id)
+          ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado']);
+    }], 'saldo_pendiente')
+    ->get();
     $categorias = Categoria::orderBy('categoria', 'asc')->get();
     $modelosVenta = ModeloVenta::orderBy('modelo', 'asc')->get();
 
@@ -192,363 +194,397 @@ public function create()
    
 
     public function store(Request $request)
-{
-    if (Gate::denies('operar-caja')) {
-        return redirect()->back()->with('error', 'No tienes permiso.');
-    }
-
-    // 1. VALIDACIONES ESTRICTAS RESTAURADAS
-    // No omitimos nada. Si la vista lo manda, lo validamos.
-    $request->validate([
-        'id_caja'              => 'required|exists:cajas,id',
-        'id_cliente'           => 'required|exists:clientes,id',
-        'tipo_documento'       => 'required|in:nota_entrega,factura,sin_documento',
-        'correlativo_nota'     => 'nullable|string',
-        
-        // Totales y Descuentos
-        'total_usd'            => 'required|numeric|min:0',
-        'total_bs'             => 'required|numeric|min:0',
-        'descuento_usd'        => 'nullable|numeric|min:0',
-        'descuento_bs'         => 'nullable|numeric|min:0',
-        'porcentaje_descuento' => 'nullable|numeric|min:0',
-        
-        // Métodos de Pago
-        'pago_usd_efectivo'    => 'nullable|numeric|min:0',
-        'pago_bs_efectivo'     => 'nullable|numeric|min:0',
-        'pago_zelle_usd'       => 'nullable|numeric|min:0',
-        'pago_punto_bs'        => 'nullable|numeric|min:0',
-        'pago_pagomovil_bs'    => 'nullable|numeric|min:0',
-
-        // Referencias
-        'referencia_zelle'     => 'nullable|string|max:255',
-        'referencia_pagomovil' => 'nullable|string|max:255',
-
-        // Crédito y Excedente
-        'monto_credito_usd'    => 'nullable|numeric|min:0',
-        'monto_excedente'      => 'nullable|numeric|min:0',
-        'pago_excedente_abono' => 'nullable',
-        
-        // Otros
-        'observacion'          => 'nullable|string',
-        'pin_autorizacion'     => 'nullable|string',
-
-        // Artículos (Array)
-        'articulos'            => 'required|array|min:1',
-        'articulos.*.id_insumo'=> 'required|exists:insumos,id',
-        'articulos.*.cantidad' => 'required|numeric|min:1',
-        'articulos.*.precio_unitario' => 'required|numeric|min:0',
-        'articulos.*.porcentaje_descuento_aplicado' => 'nullable|numeric|min:0',
-        'articulos.*.promocion_regla_id' => 'nullable'
-    ]);
-
-    // Validaciones lógicas manuales para las referencias
-    if ($request->pago_zelle_usd > 0 && empty($request->referencia_zelle)) {
-        return redirect()->back()->withInput()->withErrors(['referencia_zelle' => 'La referencia de Zelle es obligatoria al tener un monto asignado.']);
-    }
-    if ($request->pago_pagomovil_bs > 0 && empty($request->referencia_pagomovil)) {
-        return redirect()->back()->withInput()->withErrors(['referencia_pagomovil' => 'La referencia de Pago Móvil es obligatoria al tener un monto asignado.']);
-    }
-
-    $user = Auth::user();
-    $local = $user->localActual();
-    $id_caja = $request->id_caja; 
-    
-    $tasa_bcv = bcv_rate('USD');
-    if (!$tasa_bcv || $tasa_bcv <= 0) {
-        return redirect()->back()->withInput()->with('error', 'Error crítico: No se pudo obtener la tasa BCV del sistema.');
-    }
-
-    $pagosRegistrar = [];
-
-    // Efectivo USD
-    if ($request->filled('pago_usd_efectivo') && $request->pago_usd_efectivo > 0) {
-        $pagosRegistrar[] = [
-            'metodo'     => 'Efectivo USD',
-            'referencia' => 'S/R',
-            'monto_usd'  => (float) $request->pago_usd_efectivo,
-            'monto_bs'   => 0,
-        ];
-    }
-
-    // Efectivo Bs
-    if ($request->filled('pago_bs_efectivo') && $request->pago_bs_efectivo > 0) {
-        $montoBs = (float) $request->pago_bs_efectivo;
-        $pagosRegistrar[] = [
-            'metodo'     => 'Efectivo Bs',
-            'referencia' => 'S/R',
-            'monto_bs'   => $montoBs,
-            'monto_usd'  => $montoBs / $tasa_bcv,
-        ];
-    }
-
-    // Zelle USD
-    if ($request->filled('pago_zelle_usd') && $request->pago_zelle_usd > 0) {
-        $pagosRegistrar[] = [
-            'metodo'     => 'Zelle',
-            'referencia' => $request->referencia_zelle,
-            'monto_usd'  => (float) $request->pago_zelle_usd,
-            'monto_bs'   => 0,
-        ];
-    }
-
-    // Punto / Biopago Bs
-    if ($request->filled('pago_punto_bs') && $request->pago_punto_bs > 0) {
-        $montoBs = (float) $request->pago_punto_bs;
-        $pagosRegistrar[] = [
-            'metodo'     => 'Punto',
-            'referencia' => 'S/R',
-            'monto_bs'   => $montoBs,
-            'monto_usd'  => $montoBs / $tasa_bcv,
-        ];
-    }
-
-    // Pago Móvil Bs
-    if ($request->filled('pago_pagomovil_bs') && $request->pago_pagomovil_bs > 0) {
-        $montoBs = (float) $request->pago_pagomovil_bs;
-        $pagosRegistrar[] = [
-            'metodo'     => 'Pago Móvil',
-            'referencia' => $request->referencia_pagomovil,
-            'monto_bs'   => $montoBs,
-            'monto_usd'  => $montoBs / $tasa_bcv,
-        ];
-    }
-
-    DB::beginTransaction();
-    try {
-        // 2. CORRECCIÓN MATEMÁTICA
-        // Total a Favor = Todo el dinero físico/virtual que entra + Lo que el cliente queda debiendo (Crédito)
-        $totalPagosUsd = array_sum(array_column($pagosRegistrar, 'monto_usd'));
-        $montoCredito = (float) ($request->monto_credito_usd ?? 0);
-        $totalAFavor = $totalPagosUsd + $montoCredito;
-
-        // Total a Cobrar = El costo final de la venta + Lo que el cliente pagó de más para abonar a deuda
-        $totalUsd = (float) $request->total_usd;
-        $montoExcedente = (float) ($request->monto_excedente ?? 0);
-        $totalACobrar = $totalUsd + $montoExcedente;
-
-        // Tolerancia de 0.05 para absorber diferencias ínfimas por conversiones Bs -> USD
-        if (abs($totalAFavor - $totalACobrar) > 0.05) {
-            throw new \Exception("Inconsistencia financiera. Dinero ingresado/crédito ($" . round($totalAFavor, 2) . ") no cuadra con el valor de venta/excedente ($" . round($totalACobrar, 2) . ").");
+    {
+        if (Gate::denies('operar-caja')) {
+            return redirect()->back()->with('error', 'No tienes permiso.');
         }
 
-        $correlativoFiscal = null; 
-        $correlativoNota = null;
+        $request->validate([
+            'id_caja'              => 'required|exists:cajas,id',
+            'id_cliente'           => 'required|exists:clientes,id',
+            'tipo_documento'       => 'required|in:nota_entrega,factura,sin_documento',
+            'correlativo_nota'     => 'nullable|string',
 
-        // Determinar el código del documento
-        if ($request->tipo_documento === 'nota_entrega') {
-            $ultimoNota = DB::table('ventas_info_adicional')
-                ->where('tipo_documento', 'nota_entrega')
-                ->whereNotNull('correlativo_nota')
-                ->orderBy('id', 'desc')
-                ->lockForUpdate()
-                ->first();
-        
-            $siguiente = $ultimoNota ? (intval($ultimoNota->correlativo_nota) + 1) : 1;
-            $correlativoNota = str_pad($siguiente, 7, '0', STR_PAD_LEFT);
-            $codigo = 'NE-' . $correlativoNota;
+            'total_usd'            => 'required|numeric|min:0',
+            'total_bs'             => 'required|numeric|min:0',
+            'descuento_usd'        => 'nullable|numeric|min:0',
+            'descuento_bs'         => 'nullable|numeric|min:0',
+            'porcentaje_descuento' => 'nullable|numeric|min:0',
 
-            if (Venta::where('codigo_factura', $codigo)->exists()) {
-                throw new \Exception("Conflicto de correlativo en Nota de Entrega, intente nuevamente.");
-            }
-        } elseif ($request->tipo_documento === 'factura') {
-            $correlativoFiscal = Correlativo::where('estado', 'disponible')
-                ->orderBy('id', 'asc')
-                ->lockForUpdate()
-                ->first();
+            'pago_usd_efectivo'    => 'nullable|numeric|min:0',
+            'pago_bs_efectivo'     => 'nullable|numeric|min:0',
+            'pago_zelle_usd'       => 'nullable|numeric|min:0',
+            'pago_punto_bs'        => 'nullable|numeric|min:0',
+            'pago_pagomovil_bs'    => 'nullable|numeric|min:0',
 
-            if (!$correlativoFiscal) {
-                throw new \Exception("No hay correlativos fiscales disponibles en el sistema. Debe cargar un nuevo lote.");
-            }
+            'referencia_zelle'     => 'nullable|string|max:255',
+            'referencia_pagomovil' => 'nullable|string|max:255',
 
-            $codigo = 'FAC-' . $correlativoFiscal->numero_factura;
-            if (Venta::where('codigo_factura', $codigo)->exists()) {
-                throw new \Exception("Conflicto de correlativo fiscal, intente nuevamente.");
-            }
-        } else { 
-            $codigo = 'V-' . uniqid();
-        }
+            'monto_credito_usd'    => 'nullable|numeric|min:0',
+            'monto_excedente'      => 'nullable|numeric|min:0',
+            'pago_excedente_abono' => 'nullable',
 
-        // Crear la Venta (Cabecera)
-        $venta = Venta::create([
-            'codigo_factura'    => $codigo,
-            'id_cliente'        => $request->id_cliente,
-            'id_user'           => $user->id, 
-            'id_local'          => $local->id,
-            'id_caja'           => $id_caja,
-            'pago_usd_efectivo' => $request->pago_usd_efectivo ?? 0,
-            'pago_bs_efectivo'  => $request->pago_bs_efectivo ?? 0,
-            'monto_credito_usd' => $request->monto_credito_usd ?? 0,
-            'total_usd'         => $request->total_usd,
-            'estado'            => 'completada',
-            'observacion'       => $request->observacion
+            'observacion'          => 'nullable|string',
+            'pin_autorizacion'     => 'nullable|string',
+
+            'articulos'            => 'required|array|min:1',
+            'articulos.*.id_insumo'=> 'required|exists:insumos,id',
+            'articulos.*.cantidad' => 'required|numeric|min:1',
+            'articulos.*.precio_unitario' => 'required|numeric|min:0',
+            'articulos.*.porcentaje_descuento_aplicado' => 'nullable|numeric|min:0',
+            'articulos.*.promocion_regla_id' => 'nullable'
         ]);
 
-
-        if ($correlativoFiscal) {
-            $correlativoFiscal->update([
-                'estado'    => 'usado',
-                'venta_id'  => $venta->id,
-                'fecha_uso' => now()
-            ]);
+        if ($request->pago_zelle_usd > 0 && empty($request->referencia_zelle)) {
+            return redirect()->back()->withInput()->withErrors(['referencia_zelle' => 'La referencia de Zelle es obligatoria al tener un monto asignado.']);
+        }
+        if ($request->pago_pagomovil_bs > 0 && empty($request->referencia_pagomovil)) {
+            return redirect()->back()->withInput()->withErrors(['referencia_pagomovil' => 'La referencia de Pago Móvil es obligatoria al tener un monto asignado.']);
         }
 
-        // 3. CÁLCULO DE IMPUESTOS EN EL BACKEND Y CORRECCIÓN DE CAMPOS
-        // Tu request envía 'descuento_usd', no 'monto_descuento_usd'
-        $totalBs = (float) $request->total_bs;
-        $baseImponible = $totalBs / 1.16;
-        $iva = $baseImponible * 0.16;
+        $user  = Auth::user();
+        $local = $user->localActual();
 
-        $venta->infoAdicional()->create([
-            'tipo_documento'       => $request->tipo_documento,
-            'correlativo_nota'     => $request->tipo_documento === 'factura' ? $correlativoFiscal->numero_factura : $correlativoNota,
-            'numero_control'       => $correlativoFiscal ? $correlativoFiscal->numero_control : null, 
-            'porcentaje_descuento' => $request->porcentaje_descuento ?? 0,
-            'monto_descuento_usd'  => $request->descuento_usd ?? 0, 
-            'base_imponible_bs'    => $baseImponible,
-            'iva_bs'               => $iva,
-            'aplica_abono'         => $request->has('pago_excedente_abono')
-        ]);
+        $tasa_bcv = bcv_rate('USD');
+        if (!$tasa_bcv || $tasa_bcv <= 0) {
+            return redirect()->back()->withInput()->with('error', 'Error crítico: No se pudo obtener la tasa BCV del sistema.');
+        }
 
-        // 4. CORRECCIÓN DE NOMBRES EN REFERENCIAS (Evita que se guarden en $0)
-        if ($request->filled('referencia_zelle')) {
-            $venta->referencias()->create([
+        $pagosRegistrar = [];
+
+        if ($request->filled('pago_usd_efectivo') && $request->pago_usd_efectivo > 0) {
+            $pagosRegistrar[] = [
+                'metodo'     => 'Efectivo USD',
+                'referencia' => 'S/R',
+                'monto_usd'  => (float) $request->pago_usd_efectivo,
+                'monto_bs'   => 0,
+            ];
+        }
+
+        if ($request->filled('pago_bs_efectivo') && $request->pago_bs_efectivo > 0) {
+            $montoBs = (float) $request->pago_bs_efectivo;
+            $pagosRegistrar[] = [
+                'metodo'     => 'Efectivo Bs',
+                'referencia' => 'S/R',
+                'monto_bs'   => $montoBs,
+                'monto_usd'  => $montoBs / $tasa_bcv,
+            ];
+        }
+
+        if ($request->filled('pago_zelle_usd') && $request->pago_zelle_usd > 0) {
+            $pagosRegistrar[] = [
                 'metodo'     => 'Zelle',
                 'referencia' => $request->referencia_zelle,
+                'monto_usd'  => (float) $request->pago_zelle_usd,
                 'monto_bs'   => 0,
-                'monto_usd'  => $request->pago_zelle_usd ?? 0, 
-            ]);
+            ];
         }
 
-        if ($request->filled('referencia_pagomovil')) {
-            $venta->referencias()->create([
+        if ($request->filled('pago_punto_bs') && $request->pago_punto_bs > 0) {
+            $montoBs = (float) $request->pago_punto_bs;
+            $pagosRegistrar[] = [
+                'metodo'     => 'Punto',
+                'referencia' => 'S/R',
+                'monto_bs'   => $montoBs,
+                'monto_usd'  => $montoBs / $tasa_bcv,
+            ];
+        }
+
+        if ($request->filled('pago_pagomovil_bs') && $request->pago_pagomovil_bs > 0) {
+            $montoBs = (float) $request->pago_pagomovil_bs;
+            $pagosRegistrar[] = [
                 'metodo'     => 'Pago Móvil',
                 'referencia' => $request->referencia_pagomovil,
-                'monto_bs'   => $request->pago_pagomovil_bs ?? 0, 
-                'monto_usd'  => ($request->pago_pagomovil_bs / $tasa_bcv),
-            ]);
+                'monto_bs'   => $montoBs,
+                'monto_usd'  => $montoBs / $tasa_bcv,
+            ];
         }
 
-        $gerentes = User::whereIn('role', ['admin', 'encargado', 'almacenista'])->get();
+        DB::beginTransaction();
+        try {
+            // [NUEVO] Caja derivada y bloqueada en el servidor (ya no se confía en el id del formulario)
+            $caja = Caja::where('id', $request->id_caja)
+                ->where('id_local', $local->id)
+                ->where('estado', 'abierta')
+                ->lockForUpdate()
+                ->first();
 
-        foreach ($request->articulos as $item) {
-            $insumoBase = Insumos::find($item['id_insumo']);
-            $existencia = InsumosC::where('id_insumo', $item['id_insumo'])
-                                   ->where('id_local', $local->id)
-                                   ->lockForUpdate()
-                                   ->first();
+            if (!$caja) {
+                throw new \Exception('La caja indicada no está abierta en este local.');
+            }
+            $id_caja = $caja->id;
 
-            if (!is_numeric($item['cantidad']) || $item['cantidad'] <= 0 || !$existencia || $existencia->cantidad < $item['cantidad']) {
-                $nombreProducto = $insumoBase ? "{$insumoBase->producto} ({$insumoBase->descripcion})" : "Producto desconocido";
-                throw new \Exception("Stock insuficiente o inválido para: " . $nombreProducto);
+            $totalPagosUsd = array_sum(array_column($pagosRegistrar, 'monto_usd'));
+            $montoCredito  = (float) ($request->monto_credito_usd ?? 0);
+            $totalAFavor   = $totalPagosUsd + $montoCredito;
+
+            $totalUsd       = (float) $request->total_usd;
+            $montoExcedente = (float) ($request->monto_excedente ?? 0);
+            $totalACobrar   = $totalUsd + $montoExcedente;
+
+            if (abs($totalAFavor - $totalACobrar) > 0.05) {
+                throw new \Exception("Inconsistencia financiera. Dinero ingresado/crédito ($" . round($totalAFavor, 2) . ") no cuadra con el valor de venta/excedente ($" . round($totalACobrar, 2) . ").");
             }
 
-            $venta->detalles()->create([
-                'id_insumo'                     => $item['id_insumo'],
-                'cantidad'                      => $item['cantidad'],
-                'precio_unitario'               => $item['precio_unitario'],
-                'subtotal'                      => round($item['cantidad'] * $item['precio_unitario'], 2),
-                'promocion_regla_id'            => !empty($item['promocion_regla_id']) ? $item['promocion_regla_id'] : null,
-                'porcentaje_descuento_aplicado' => $item['porcentaje_descuento_aplicado'] ?? 0,
-            ]);
+            // [NUEVO] Reparto del excedente: efectivo USD, efectivo Bs, punto y pago móvil (solo con referencia).
+            // Zelle queda fuera porque abonos_credito no tiene columna de Zelle.
+            $abonoPagos = ['usd' => 0.0, 'bs' => 0.0, 'punto' => 0.0, 'pm' => 0.0];
 
-            $existencia->decrement('cantidad', $item['cantidad']);
-            $nuevaCantidad = $existencia->fresh()->cantidad;
+            if ($montoExcedente > 0) {
+                if ($montoCredito > 0) {
+                    throw new \Exception('No se puede registrar excedente en una venta con crédito.');
+                }
+                if (!$request->has('pago_excedente_abono')) {
+                    throw new \Exception('Hay un excedente de $' . round($montoExcedente, 2) . '. Confirme que se registrará a favor del cliente.');
+                }
 
-            if ($insumoBase && $nuevaCantidad <= $insumoBase->stock_min) {
-                $detalles = [
-                    'titulo'  => '¡Stock Agotándose!',
-                    'mensaje' => "{$insumoBase->producto} quedó en {$nuevaCantidad} unidades en {$local->nombre}.",
-                    'url'     => route('insumos.index',['buscar' => $insumoBase->serial]),
-                    'icono'   => 'fas fa-exclamation-triangle text-danger'
-                ];
+                $restante = round($montoExcedente, 2);
 
-                foreach ($gerentes as $gerente) {
-                    $gerente->notify(new StockBajoNotification($detalles));
+                $tomarBs = function (float $disponibleBs) use (&$restante, $tasa_bcv) {
+                    $tomado   = min($disponibleBs, round($restante * $tasa_bcv, 2));
+                    $restante = max(0.0, round($restante - ($tomado / $tasa_bcv), 2));
+                    return round($tomado, 2);
+                };
+
+                $tomadoUsd = min((float) ($request->pago_usd_efectivo ?? 0), $restante);
+                $abonoPagos['usd'] = round($tomadoUsd, 2);
+                $restante = round($restante - $tomadoUsd, 2);
+
+                if ($restante > 0.009) {
+                    $abonoPagos['bs'] = $tomarBs((float) ($request->pago_bs_efectivo ?? 0));
+                }
+                if ($restante > 0.009) {
+                    $abonoPagos['punto'] = $tomarBs((float) ($request->pago_punto_bs ?? 0));
+                }
+                if ($restante > 0.009 && filled($request->referencia_pagomovil)) {
+                    $abonoPagos['pm'] = $tomarBs((float) ($request->pago_pagomovil_bs ?? 0));
+                }
+
+                if ($restante > 0.05) {
+                    throw new \Exception('El excedente no puede salir de Zelle ni de pagos sin referencia. Ajuste los montos.');
                 }
             }
-        }
 
-        // Lógica de ABONO AUTOMÁTICO
-        if ($request->has('pago_excedente_abono') && $montoExcedente > 0) {
-            $creditoOld = Credito::where('id_cliente', $request->id_cliente)
-                                ->where('estado', 'pendiente')
-                                ->lockForUpdate()
-                                ->first();
+            $correlativoFiscal = null;
+            $correlativoNota   = null;
 
-            if ($creditoOld) {
-                AbonoCredito::create([
-                    'id_credito'        => $creditoOld->id,
-                    'id_user'           => $user->id,
-                    'id_caja'           => $id_caja,
-                    'monto_pagado_usd'  => $montoExcedente,
-                    'pago_usd_efectivo' => $request->pago_usd_efectivo ?? 0,
-                    'pago_bs_efectivo'  => $request->pago_bs_efectivo ?? 0,
-                    'detalles'          => "Abono automático desde Venta: " . $codigo,
-                    'estado'            => 'Realizado'
-                ]);
-
-                $creditoOld->decrement('saldo_pendiente', $montoExcedente);
-
-                if ($creditoOld->fresh()->saldo_pendiente <= 0.01) {
-                    $creditoOld->update([
-                        'estado'          => 'pagado',
-                        'saldo_pendiente' => 0
-                    ]);
-                }
-            }
-        }
-
-        
-       
-            // Nuevo Crédito
-            if ($montoCredito > 0) {
-                $anticipo = DB::table('creditos')
-                    ->where('id_cliente', $request->id_cliente)
-                    ->where('saldo_a_favor', '>', 0)
-                    ->latest('id')
+            if ($request->tipo_documento === 'nota_entrega') {
+                $ultimoNota = DB::table('ventas_info_adicional')
+                    ->where('tipo_documento', 'nota_entrega')
+                    ->whereNotNull('correlativo_nota')
+                    ->orderBy('id', 'desc')
+                    ->lockForUpdate()
                     ->first();
 
-                $saldoAFavorDisponible = $anticipo ? (float) $anticipo->saldo_a_favor : 0.0;
+                $siguiente       = $ultimoNota ? (intval($ultimoNota->correlativo_nota) + 1) : 1;
+                $correlativoNota = str_pad($siguiente, 7, '0', STR_PAD_LEFT);
+                $codigo          = 'NE-' . $correlativoNota;
 
-                $montoAbonadoConFavor = min($montoCredito, $saldoAFavorDisponible);
-                $nuevoSaldoPendiente  = $montoCredito - $montoAbonadoConFavor;
-                $estadoNuevoCredito   = ($nuevoSaldoPendiente <= 0) ? 'pagado' : 'pendiente';
+                if (Venta::where('codigo_factura', $codigo)->exists()) {
+                    throw new \Exception("Conflicto de correlativo en Nota de Entrega, intente nuevamente.");
+                }
+            } elseif ($request->tipo_documento === 'factura') {
+                $correlativoFiscal = Correlativo::where('estado', 'disponible')
+                    ->orderBy('id', 'asc')
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$correlativoFiscal) {
+                    throw new \Exception("No hay correlativos fiscales disponibles en el sistema. Debe cargar un nuevo lote.");
+                }
+
+                $codigo = 'FAC-' . $correlativoFiscal->numero_factura;
+                if (Venta::where('codigo_factura', $codigo)->exists()) {
+                    throw new \Exception("Conflicto de correlativo fiscal, intente nuevamente.");
+                }
+            } else {
+                $codigo = 'V-' . uniqid();
+            }
+
+            // [CAMBIO] Los pagos de la venta excluyen la parte que va al abono del excedente
+            $venta = Venta::create([
+                'codigo_factura'    => $codigo,
+                'id_cliente'        => $request->id_cliente,
+                'id_user'           => $user->id,
+                'id_local'          => $local->id,
+                'id_caja'           => $id_caja,
+                'pago_usd_efectivo' => max(0, round((float) ($request->pago_usd_efectivo ?? 0) - $abonoPagos['usd'], 2)),
+                'pago_bs_efectivo'  => max(0, round((float) ($request->pago_bs_efectivo ?? 0) - $abonoPagos['bs'], 2)),
+                'monto_credito_usd' => $request->monto_credito_usd ?? 0,
+                'total_usd'         => $request->total_usd,
+                'estado'            => 'completada',
+                'observacion'       => $request->observacion
+            ]);
+
+            if ($correlativoFiscal) {
+                $correlativoFiscal->update([
+                    'estado'    => 'usado',
+                    'venta_id'  => $venta->id,
+                    'fecha_uso' => now()
+                ]);
+            }
+
+            $totalBs       = (float) $request->total_bs;
+            $baseImponible = $totalBs / 1.16;
+            $iva           = $baseImponible * 0.16;
+
+            $venta->infoAdicional()->create([
+                'tipo_documento'       => $request->tipo_documento,
+                'correlativo_nota'     => $request->tipo_documento === 'factura' ? $correlativoFiscal->numero_factura : $correlativoNota,
+                'numero_control'       => $correlativoFiscal ? $correlativoFiscal->numero_control : null,
+                'porcentaje_descuento' => $request->porcentaje_descuento ?? 0,
+                'monto_descuento_usd'  => $request->descuento_usd ?? 0,
+                'base_imponible_bs'    => $baseImponible,
+                'iva_bs'               => $iva,
+                'aplica_abono'         => $montoExcedente > 0   // [CAMBIO]
+            ]);
+
+            // Referencias
+            if ($request->filled('referencia_zelle')) {
+                $venta->referencias()->create([
+                    'metodo'     => 'Zelle',
+                    'referencia' => $request->referencia_zelle,
+                    'monto_bs'   => 0,
+                    'monto_usd'  => $request->pago_zelle_usd ?? 0,
+                ]);
+            }
+
+            // [CAMBIO] Pago móvil: solo la parte que queda en la venta
+            $pmVentaBs = round((float) ($request->pago_pagomovil_bs ?? 0) - $abonoPagos['pm'], 2);
+            if ($request->filled('referencia_pagomovil') && $pmVentaBs > 0) {
+                $venta->referencias()->create([
+                    'metodo'     => 'Pago Móvil',
+                    'referencia' => $request->referencia_pagomovil,
+                    'monto_bs'   => $pmVentaBs,
+                    'monto_usd'  => round($pmVentaBs / $tasa_bcv, 2),
+                ]);
+            }
+
+            // [NUEVO] Punto: ahora se registra para que el cierre de caja lo vea
+            $puntoVentaBs = round((float) ($request->pago_punto_bs ?? 0) - $abonoPagos['punto'], 2);
+            if ($puntoVentaBs > 0) {
+                $venta->referencias()->create([
+                    'metodo'     => 'Punto',
+                    'referencia' => 'S/R',
+                    'monto_bs'   => $puntoVentaBs,
+                    'monto_usd'  => round($puntoVentaBs / $tasa_bcv, 2),
+                ]);
+            }
+
+            $gerentes = User::whereIn('role', ['admin', 'encargado', 'almacenista'])->get();
+
+            foreach ($request->articulos as $item) {
+                $insumoBase = Insumos::find($item['id_insumo']);
+                $existencia = InsumosC::where('id_insumo', $item['id_insumo'])
+                                       ->where('id_local', $local->id)
+                                       ->lockForUpdate()
+                                       ->first();
+
+                if (!is_numeric($item['cantidad']) || $item['cantidad'] <= 0 || !$existencia || $existencia->cantidad < $item['cantidad']) {
+                    $nombreProducto = $insumoBase ? "{$insumoBase->producto} ({$insumoBase->descripcion})" : "Producto desconocido";
+                    throw new \Exception("Stock insuficiente o inválido para: " . $nombreProducto);
+                }
+
+                $venta->detalles()->create([
+                    'id_insumo'                     => $item['id_insumo'],
+                    'cantidad'                      => $item['cantidad'],
+                    'precio_unitario'               => $item['precio_unitario'],
+                    'subtotal'                      => round($item['cantidad'] * $item['precio_unitario'], 2),
+                    'promocion_regla_id'            => !empty($item['promocion_regla_id']) ? $item['promocion_regla_id'] : null,
+                    'porcentaje_descuento_aplicado' => $item['porcentaje_descuento_aplicado'] ?? 0,
+                ]);
+
+                $existencia->decrement('cantidad', $item['cantidad']);
+                $nuevaCantidad = $existencia->fresh()->cantidad;
+
+                if ($insumoBase && $nuevaCantidad <= $insumoBase->stock_min) {
+                    $detalles = [
+                        'titulo'  => '¡Stock Agotándose!',
+                        'mensaje' => "{$insumoBase->producto} quedó en {$nuevaCantidad} unidades en {$local->nombre}.",
+                        'url'     => route('insumos.index', ['buscar' => $insumoBase->serial]),
+                        'icono'   => 'fas fa-exclamation-triangle text-danger'
+                    ];
+
+                    foreach ($gerentes as $gerente) {
+                        $gerente->notify(new StockBajoNotification($detalles));
+                    }
+                }
+            }
+
+            // [NUEVO] Excedente: primero a la deuda del local (FIFO), el resto queda como saldo a favor
+            if ($montoExcedente > 0) {
+                $cliente  = Cliente::lockForUpdate()->findOrFail($request->id_cliente);
+                $servicio = app(CreditoService::class);
+
+                $detalleAbono = 'Excedente de venta ' . $codigo;
+                if ($abonoPagos['pm'] > 0) {
+                    $detalleAbono .= ' | Ref. PM: ' . $request->referencia_pagomovil;
+                }
+
+                $abonoExc = AbonoCredito::create([
+                    'id_cliente'        => $cliente->id,
+                    'id_user'           => $user->id,
+                    'id_caja'           => $id_caja,
+                    'id_local'          => $local->id,
+                    'monto_total_usd'   => round($montoExcedente, 2),
+                    'pago_usd_efectivo' => $abonoPagos['usd'],
+                    'pago_bs_efectivo'  => $abonoPagos['bs'],
+                    'pago_punto_bs'     => $abonoPagos['punto'],
+                    'pago_pagomovil_bs' => $abonoPagos['pm'],
+                    'detalles'          => Str::limit($detalleAbono, 190, ''),
+                    'estado'            => 'Realizado',
+                    'registrado_en'     => now(),
+                ]);
+
+                $sobrante = $servicio->aplicarFIFO($cliente->id, $local->id, $montoExcedente, $abonoExc);
+                if ($sobrante > 0) {
+                    $servicio->acreditarAnticipo($cliente->id, $local->id, $sobrante, $id_caja);
+                }
+            }
+
+            // Nuevo Crédito (monto completo en monto_inicial, saldo neto, cruce con anticipo del local)
+            if ($montoCredito > 0) {
+                $cliente  = Cliente::lockForUpdate()->findOrFail($request->id_cliente);
+                $servicio = app(CreditoService::class);
+
+                $anticipo = Credito::where('id_cliente', $cliente->id)
+                    ->where('id_local', $local->id)
+                    ->where('estado', 'anticipo')
+                    ->lockForUpdate()->first();
+
+                $montoCredito         = round($montoCredito, 2);
+                $favorLocal           = $anticipo ? round((float) $anticipo->saldo_a_favor, 2) : 0.0;
+                $montoAbonadoConFavor = round(min($montoCredito, $favorLocal), 2);
+                $nuevoSaldoPendiente  = round($montoCredito - $montoAbonadoConFavor, 2);
 
                 $credito = Credito::create([
                     'id_venta'           => $venta->id,
-                    'id_cliente'         => $request->id_cliente,
+                    'id_cliente'         => $cliente->id,
+                    'id_local'           => $local->id,
                     'monto_inicial'      => $montoCredito,
                     'saldo_pendiente'    => $nuevoSaldoPendiente,
                     'saldo_a_favor'      => 0,
                     'fecha_vencimiento'  => now()->addDays(15),
-                    'estado'             => $estadoNuevoCredito,
-                    'tasa_cambio_origen' => $tasa_bcv
+                    'estado'             => $nuevoSaldoPendiente > 0 ? 'pendiente' : 'pagado',
+                    'tasa_cambio_origen' => $tasa_bcv,
                 ]);
 
-                if ($montoAbonadoConFavor > 0 && $anticipo) {
-                    $nuevoSaldoFavor = max(0, round($saldoAFavorDisponible - $montoAbonadoConFavor, 2));
-                    $nuevoEstadoAnt  = ($nuevoSaldoFavor <= 0) ? 'pagado' : 'anticipo';
-
-                    DB::table('creditos')
-                        ->where('id', $anticipo->id)
-                        ->update([
-                            'saldo_a_favor'   => $nuevoSaldoFavor,
-                            'saldo_pendiente' => $nuevoSaldoFavor > 0 ? -$nuevoSaldoFavor : 0,
-                            'estado'          => $nuevoEstadoAnt,
-                            'updated_at'      => now()
-                        ]);
+                if ($montoAbonadoConFavor > 0) {
+                    $servicio->debitarAnticipo($cliente->id, $local->id, $montoAbonadoConFavor);
 
                     $abono = AbonoCredito::create([
-                        'id_cliente'        => $request->id_cliente,
-                        'id_user'           => Auth::id(),
-                        'id_caja'           => $id_caja ?? null,
+                        'id_cliente'        => $cliente->id,
+                        'id_user'           => $user->id,
+                        'id_caja'           => $id_caja,
+                        'id_local'          => $local->id,
                         'monto_total_usd'   => $montoAbonadoConFavor,
                         'pago_usd_efectivo' => 0,
                         'pago_bs_efectivo'  => 0,
                         'pago_punto_bs'     => 0,
                         'pago_pagomovil_bs' => 0,
-                        'detalles'          => 'Abono automático por Cruce de Saldo a Favor / Anticipo',
-                        'estado'            => 'Realizado'
+                        'detalles'          => 'Saldo a favor local aplicado a venta ' . $codigo,
+                        'estado'            => 'Realizado',
+                        'registrado_en'     => now(),
                     ]);
 
                     AbonoDetalle::create([
@@ -557,45 +593,43 @@ public function create()
                         'monto_aplicado_usd' => $montoAbonadoConFavor,
                     ]);
                 }
-            
-                
-            // 6. Notificaciones a gerencia
-            $mensajeNotificacion = ($nuevoSaldoPendiente > 0) 
-                ? "Se otorgó un crédito de {$montoCredito}$ (Cubierto {$montoAbonadoConFavor}$ con saldo a favor. Restante: {$nuevoSaldoPendiente}$)."
-                : "Venta a crédito de {$montoCredito}$ saldada completamente con Saldo a Favor previo del cliente.";
 
-           $detalles = [
-                'titulo'  => '💸 Nueva Venta a Crédito / Cruce de Saldo',
-                'mensaje' => $mensajeNotificacion,
-                'url'     => route('creditos.show', $request->id_cliente),
-                'icono'   => 'fas fa-hand-holding-usd text-info'
-            ];
+                $mensajeNotificacion = ($nuevoSaldoPendiente > 0)
+                    ? "Venta {$codigo} a crédito: neto {$nuevoSaldoPendiente}$ (cubierto {$montoAbonadoConFavor}$ con saldo a favor de {$local->nombre})."
+                    : "Venta {$codigo} a crédito de {$montoCredito}$ saldada con el saldo a favor del cliente en {$local->nombre}.";
 
-            foreach ($gerentes as $gerente) {
-                $gerente->notify(new AlertaSistemaNotification($detalles));
+                $detalles = [
+                    'titulo'  => '💸 Nueva Venta a Crédito / Cruce de Saldo',
+                    'mensaje' => $mensajeNotificacion,
+                    'url'     => route('creditos.show', ['id' => $cliente->id, 'local' => $local->id]),
+                    'icono'   => 'fas fa-hand-holding-usd text-info',
+                ];
+
+                foreach ($gerentes as $gerente) {
+                    $gerente->notify(new AlertaSistemaNotification($detalles));
+                }
             }
+
+            DB::commit();
+
+            if (in_array($request->tipo_documento, ['nota_entrega', 'factura'])) {
+                $tipoNombre = $request->tipo_documento === 'factura' ? 'Factura' : 'Nota de Entrega';
+                return redirect()->route('ventas.create')
+                    ->with('success', "Venta {$codigo} guardada exitosamente.")
+                    ->with('imprimir_documento', [
+                        'venta_id' => $venta->id,
+                        'codigo'   => $codigo,
+                        'tipo'     => $tipoNombre,
+                    ]);
+            }
+
+            return redirect()->route('ventas.create')->with('success', "Venta {$codigo} guardada exitosamente.");
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return redirect()->back()->withInput()->with('error', 'Error en transacción: ' . $e->getMessage());
         }
-
-        DB::commit();
-
-        if (in_array($request->tipo_documento, ['nota_entrega', 'factura'])) {
-            $tipoNombre = $request->tipo_documento === 'factura' ? 'Factura' : 'Nota de Entrega';
-            return redirect()->route('ventas.create')
-                ->with('success', "Venta {$codigo} guardada exitosamente.")
-                ->with('imprimir_documento', [
-                    'venta_id' => $venta->id,
-                    'codigo'   => $codigo,
-                    'tipo'     => $tipoNombre,
-                ]);
-        }
-
-        return redirect()->route('ventas.create')->with('success', "Venta {$codigo} guardada exitosamente.");
-
-    } catch (\Exception $e) {
-        DB::rollBack();
-        return redirect()->back()->withInput()->with('error', 'Error en transacción: ' . $e->getMessage());
     }
-}
 
 
     public function show($id)
@@ -721,28 +755,6 @@ public function create()
         });
     }
 
-
-    public function getDeudaPendiente($id)
-{
-     
-        $credito = DB::table('creditos')
-            ->where('id_cliente', $id)
-            ->where('estado', 'pendiente') 
-            ->select('id', 'saldo_pendiente')
-            ->first();
-
-        if ($credito && $credito->saldo_pendiente > 0) {
-            return response()->json([
-                'tiene_deuda'     => true,
-                'saldo_total_usd' => number_format($credito->saldo_pendiente, 2, '.', ''),
-                'id_credito'      => $credito->id
-            ]);
-        }
-
-        return response()->json([
-            'tiene_deuda' => false
-        ]);
-    }
 
     public function getProximoCorrelativo()
     {

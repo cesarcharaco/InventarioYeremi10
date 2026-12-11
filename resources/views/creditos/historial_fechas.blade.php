@@ -9,13 +9,6 @@
         + $totalIndexacionesPeriodo
         - $totalAbonosPeriodo
     );
-
-    $resumenPeriodo = [
-        'monto_inicial'   => $totalDebePeriodo,
-        'total_intereses' => $totalIndexacionesPeriodo,
-        'total_abonado'   => $totalAbonosPeriodo,
-        'saldo_pendiente' => max(0, $saldoNetoPeriodo),
-    ];
 @endphp
 
 <!DOCTYPE html>
@@ -335,8 +328,11 @@
                 al
                 {{ \Carbon\Carbon::parse($fechaFin)->format('d/m/Y') }}<br>
 
+                <strong>Local:</strong>
+                {{ $local->nombre ?? 'N/A' }}<br>
+
                 <strong>Estado Cliente:</strong>
-                <span class="text-success font-bold">Activo</span>
+                <span class="text-success font-bold">{{ ucfirst($cliente->activo ?? 'activo') }}</span>
             </td>
         </tr>
     </table>
@@ -346,31 +342,28 @@
 
     <table class="resumen-table">
         <tr>
-            <td class="resumen-label">Créditos Otorgados (Periodo):</td>
-            <td class="resumen-val">
-                ${{ number_format($resumenPeriodo['monto_inicial'], 2) }}
-            </td>
-
-            <td class="resumen-label">Total Abonado (Periodo):</td>
-            <td class="resumen-val text-success">
-                - ${{ number_format($resumenPeriodo['total_abonado'], 2) }}
-            </td>
+            <td class="resumen-label">Créditos otorgados (periodo):</td>
+            <td class="resumen-val">${{ number_format($resumenPeriodo['creditos'], 2) }}</td>
+            <td class="resumen-label">Pagos recibidos aplicados a deuda:</td>
+            <td class="resumen-val text-success">- ${{ number_format($resumenPeriodo['pagos'], 2) }}</td>
         </tr>
-
         <tr>
-            <td class="resumen-label">Intereses / Indexaciones:</td>
-            <td class="resumen-val text-warning">
-                + ${{ number_format($resumenPeriodo['total_intereses'], 2) }}
-            </td>
-
-            <td class="resumen-label" style="background-color: #ffe3e3;">
-                Saldo Generado Periodo:
-            </td>
-
-            <td class="resumen-val text-danger"
-                style="background-color: #ffe3e3; font-size: 11px;">
-                ${{ number_format($resumenPeriodo['saldo_pendiente'], 2) }}
-            </td>
+            <td class="resumen-label">Indexaciones:</td>
+            <td class="resumen-val text-warning">+ ${{ number_format($resumenPeriodo['indexaciones'], 2) }}</td>
+            <td class="resumen-label">Cruces / ajustes internos:</td>
+            <td class="resumen-val text-success">- ${{ number_format($resumenPeriodo['internos'], 2) }}</td>
+        </tr>
+        <tr>
+            <td class="resumen-label">Saldo a favor generado:</td>
+            <td class="resumen-val">${{ number_format($resumenPeriodo['favor_generado'], 2) }}</td>
+            <td class="resumen-label" style="background-color: #ffe3e3;">Variación de deuda del periodo:</td>
+            <td class="resumen-val text-danger" style="background-color: #ffe3e3;">${{ number_format($resumenPeriodo['variacion'], 2) }}</td>
+        </tr>
+        <tr>
+            <td class="resumen-label">Deuda actual de la cuenta:</td>
+            <td class="resumen-val">${{ number_format($resumenPeriodo['deuda_actual'], 2) }}</td>
+            <td class="resumen-label">Saldo a favor actual:</td>
+            <td class="resumen-val">${{ number_format($resumenPeriodo['favor_actual'], 2) }}</td>
         </tr>
     </table>
 
@@ -388,212 +381,50 @@
         </thead>
 
         <tbody>
-            @forelse($creditos as $credito)
-                @php
-                    $esAnticipo = (
-                        $credito->estado === 'anticipo'
-                        || $credito->saldo_pendiente < 0
-                    );
-
-                    $venta = $credito->venta;
-
-                    $esCreditoDirecto = (
-                        !$venta
-                        || ($venta->detalles && $venta->detalles->isEmpty())
-                    );
-
-                    $abonosValidos = $credito->abonos ?? collect();
-
-                    $totalAbonoCredito = $abonosValidos->sum(function ($a) {
-                        $estado = optional($a->abono)->estado
-                            ?? $a->estado
-                            ?? 'Realizado';
-
-                        if (strtolower($estado) !== 'realizado') {
-                            return 0;
-                        }
-
-                        return $a->monto_aplicado_usd
-                            ?? optional($a->pivot)->monto_aplicado_usd
-                            ?? $a->monto
-                            ?? 0;
-                    });
-
-                    $interesesAplicados = $credito->intereses
-                        ? $credito->intereses->where('estado', 'aplicado')
-                        : collect();
-
-                    $fechaCredito = $credito->created_at;
-                @endphp
-
-                {{-- Movimiento del crédito o anticipo --}}
+            @forelse($movimientos as $m)
                 <tr>
                     <td style="font-size: 8.5px; color: #555;">
-                        <strong>{{ $fechaCredito->format('d/m/Y') }}</strong><br>
-                        {{ $fechaCredito->format('h:i A') }}
+                        <strong>{{ $m['fecha']->format('d/m/Y') }}</strong><br>
+                        {{ $m['fecha']->format('h:i A') }}
                     </td>
 
                     <td>
-                        @if($esAnticipo)
-                            <span class="badge badge-anticipo">SALDO A FAVOR</span>
-                        @else
-                            <span class="badge badge-credito">CRÉDITO</span>
-                        @endif
+                        <span class="badge badge-{{ $m['clase'] }}">{{ $m['etiqueta'] }}</span>
                     </td>
 
                     <td>
-                        <strong>
-                            @if($esAnticipo)
-                                Anticipo / saldo a favor ANT-{{ $credito->id }}
-                            @else
-                                {{ $venta->codigo_factura ?? 'Crédito CRD-' . $credito->id }}
-                            @endif
-                        </strong>
+                        <strong>{{ $m['titulo'] }}</strong>
 
-                        @if($esAnticipo)
-                            <div class="nota-box">
-                                Saldo registrado a favor del cliente.
-                            </div>
-                        @elseif(!$esCreditoDirecto && $venta && $venta->detalles)
+                        @if(!empty($m['productos']))
                             <ul class="prod-list">
-                                @foreach($venta->detalles as $detalle)
-                                    <li>
-                                        {{ $detalle->insumo->producto ?? 'Producto N/A' }}
-                                        x{{ $detalle->cantidad }}
-                                    </li>
+                                @foreach($m['productos'] as $producto)
+                                    <li>{{ $producto }}</li>
                                 @endforeach
                             </ul>
-                        @else
-                            <div class="nota-box">
-                                Crédito directo / préstamo registrado en cuenta.
-                            </div>
                         @endif
 
-                        @if(!$esAnticipo && !empty($credito->observacion))
+                        @if(!empty($m['nota']))
                             <div class="nota-box">
                                 <strong>Nota / Obs:</strong>
-                                {{ $credito->observacion }}
-                            </div>
-                        @elseif(!$esAnticipo && !empty($venta->observacion))
-                            <div class="nota-box">
-                                <strong>Nota / Obs:</strong>
-                                {{ $venta->observacion }}
+                                {{ $m['nota'] }}
                             </div>
                         @endif
                     </td>
 
                     <td class="text-right">
-                        @if($esAnticipo)
-                            <span style="color: #1a73e8; font-weight: bold;">
-                                + ${{ number_format(abs($credito->saldo_pendiente), 2) }}
-                            </span>
+                        @if($m['signo'] === '-')
+                            <span class="text-success">- ${{ number_format($m['monto'], 2) }}</span>
+                        @elseif($m['signo'] === '+')
+                            <span class="text-danger">+ ${{ number_format($m['monto'], 2) }}</span>
                         @else
-                            <span class="text-danger">
-                                + ${{ number_format($credito->monto_inicial, 2) }}
-                            </span>
+                            <span style="color: #1a73e8; font-weight: bold;">${{ number_format($m['monto'], 2) }}</span>
                         @endif
                     </td>
                 </tr>
-
-                @if(!$esAnticipo)
-                    {{-- Indexaciones aplicadas --}}
-                    @foreach($interesesAplicados as $interes)
-                        <tr>
-                            <td style="font-size: 8.5px; color: #555;">
-                                @if($interes->aplicado_en)
-                                    <strong>
-                                        {{ \Carbon\Carbon::parse($interes->aplicado_en)->format('d/m/Y') }}
-                                    </strong><br>
-                                    {{ \Carbon\Carbon::parse($interes->aplicado_en)->format('h:i A') }}
-                                @else
-                                    —
-                                @endif
-                            </td>
-
-                            <td>
-                                <span class="badge badge-interes">AJUSTE</span>
-                            </td>
-
-                            <td>
-                                <strong>
-                                    Indexación por inflación
-                                    ({{ $interes->porcentaje }}%)
-                                </strong>
-
-                                @if(!empty($interes->observacion))
-                                    <div class="nota-box">
-                                        <strong>Nota / Obs:</strong>
-                                        {{ $interes->observacion }}
-                                    </div>
-                                @endif
-                            </td>
-
-                            <td class="text-right">
-                                <span class="text-danger">
-                                    + ${{ number_format($interes->monto_interes, 2) }}
-                                </span>
-                            </td>
-                        </tr>
-                    @endforeach
-
-                    {{-- Abonos realizados --}}
-                    @php
-                        $abonosRealizados = $abonosValidos->filter(function ($a) {
-                            $estado = optional($a->abono)->estado
-                                ?? $a->estado
-                                ?? 'Realizado';
-
-                            return strtolower($estado) === 'realizado';
-                        });
-
-                        $ultimoAbono = $abonosRealizados->last();
-
-                        $abonoPadre = $ultimoAbono
-                            ? ($ultimoAbono->abono ?? $ultimoAbono)
-                            : null;
-
-                        $fechaAbono = $abonoPadre->created_at
-                            ?? $ultimoAbono->created_at
-                            ?? null;
-                    @endphp
-
-                    @if($totalAbonoCredito > 0)
-                        <tr>
-                            <td style="font-size: 8.5px; color: #555;">
-                                @if($fechaAbono)
-                                    <strong>
-                                        {{ \Carbon\Carbon::parse($fechaAbono)->format('d/m/Y') }}
-                                    </strong><br>
-                                    {{ \Carbon\Carbon::parse($fechaAbono)->format('h:i A') }}
-                                @else
-                                    —
-                                @endif
-                            </td>
-
-                            <td>
-                                <span class="badge badge-abono">ABONO / PAGO</span>
-                            </td>
-
-                            <td>
-                                <strong>Total abonado a este crédito</strong>
-                                <div class="nota-box">
-                                    Abono realizado a la cuenta.
-                                </div>
-                            </td>
-
-                            <td class="text-right">
-                                <span class="text-success">
-                                    - ${{ number_format($totalAbonoCredito, 2) }}
-                                </span>
-                            </td>
-                        </tr>
-                    @endif
-                @endif
             @empty
                 <tr>
-                    <td colspan="4" class="text-center"
-                        style="padding: 15px; color: #777;">
-                        No se encontraron movimientos para el cliente en el rango seleccionado.
+                    <td colspan="4" class="text-center" style="padding: 15px; color: #777;">
+                        No se encontraron movimientos en el rango seleccionado.
                     </td>
                 </tr>
             @endforelse

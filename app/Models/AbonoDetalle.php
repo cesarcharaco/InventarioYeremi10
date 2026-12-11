@@ -16,19 +16,15 @@ class AbonoDetalle extends Model
         'id_abono',
         'id_credito',
         'monto_aplicado_usd',
+        'created_at',
+        'updated_at',
     ];
 
-    /**
-     * Pertenece al registro global/cabecera del abono
-     */
     public function abono(): BelongsTo
     {
         return $this->belongsTo(AbonoCredito::class, 'id_abono');
     }
 
-    /**
-     * Pertenece al crédito específico amortizado
-     */
     public function credito(): BelongsTo
     {
         return $this->belongsTo(Credito::class, 'id_credito');

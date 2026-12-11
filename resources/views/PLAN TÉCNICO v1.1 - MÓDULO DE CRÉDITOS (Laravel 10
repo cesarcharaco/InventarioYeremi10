@@ -1,0 +1,124 @@
+PLAN TÉCNICO v1.1 - MÓDULO DE CRÉDITOS (Laravel 10 / PHP 8.1+ / MariaDB 10.11)
+30 de noviembre de 2026. Reemplaza el Plan v1.0 y las adendas 1 a 4 (consolida lo vigente). Alcance reducido al módulo de créditos.
+
+1. ALCANCE
+Dentro: estado de cuenta e índice de créditos, créditos directos, abonos (registro, edición, anulación), saldo a favor (anticipos), indexaciones (aplicar y anular), eliminación de crédito, límite y bloqueo de crédito del cliente, alcance por local, cobranza y PDF del módulo, auditoría del módulo.
+Fuera por ahora (decidido por el usuario): POS (VentaController), rediseño del PIN, cierre y arqueo de caja, obligatoriedad de cierre diario, ventana de fechas retroactivas. Las cajas abiertas se dejan como están.
+
+2. DECISIONES CONFIRMADAS
+Migraciones de Laravel y entorno de pruebas. Despliegue con Git (GitHub) en el servidor.
+
+Clientes GLOBALES para créditos y ventas. Deudas UNICAS POR LOCAL (cuenta = cliente + local). Límite de crédito y bloqueo GLOBALES. clientes.id_local queda solo como local de alta.
+
+Límite: 0 = sin crédito (hoy ningún deudor tiene límite 0 ni excedido). Bloqueo manual global por admin y encargado, con auditoría y aviso.
+
+Saldo a favor (anticipo): pertenece a la cuenta (cliente + local); se conserva el abono por excedente. Anular una indexación de un crédito ya pagado pasa el excedente a saldo a favor de ese local, sin movimiento de caja.
+
+Se permite el abono sin deuda (anticipo puro).
+
+Encargado y vendedor operan solo su local; el admin opera cualquier local.
+
+S2: toda operación exige una caja abierta del local donde se opera (la caja del local es compartida). Admin elige el local; sin caja abierta nadie opera.
+
+S3: el PIN autoriza el crédito pero no salta límite ni bloqueo. Quien tiene gestionar-creditos-avanzado no necesita PIN, pero tampoco salta límite ni bloqueo.
+
+S4 + D10: editar o anular solo el ÚLTIMO abono de la cuenta, con caja del abono abierta y sin operaciones posteriores en esa cuenta, dentro de 48 horas desde su registro real para el encargado; el admin sin límite de tiempo y con auditoría.
+
+S5 (ajustado): un no admin ve el detalle solo de su local y, de otros locales, únicamente el total de deuda global y el disponible. El ADMIN ve la cuenta de cada local POR SEPARADO (selector de local); nunca se suman ni se mezclan los detalles de cuentas.
+
+Hechos en el servidor por el usuario con SQL directo (sin auditoría): corrección del año del crédito 336 y saldo a favor del cliente 166 (33,60).
+
+3. REGLAS DE NEGOCIO FINALES
+R1 Alcance: cualquier usuario habilitado selecciona cualquier cliente. El detalle (créditos, abonos, indexaciones, anticipos) solo en los locales activos del usuario; admin: un local a la vez.
+R2 Usuario habilitado: users.activo = 1 y asignación activa (users_has_local.status = 'Activo') al local donde opera; el admin está exento de la asignación.
+R3 Caja: operación monetaria = caja abierta del local de operación; se valida en servidor y se toma de la base, nunca del navegador.
+R4 Deuda local = suma de saldo_pendiente de créditos pendientes del cliente en ese local; deuda global = suma de locales.
+R5 Crédito nuevo: cliente no bloqueado, límite > 0 y deuda global + monto <= límite. Se evalúa dentro de la transacción con bloqueo de la fila del cliente.
+R6 Bloqueo: admin o encargado; guarda quién, cuándo y motivo; auditoría y aviso a admin y encargados de los locales con deuda del cliente; bloquea créditos nuevos, no abonos.
+R7 Abono: FIFO solo entre créditos pendientes del local; el excedente o el abono sin deuda va a UN solo anticipo por cuenta (se incrementa el existente, no se crea otro cada vez). Cuadre del desglose: tolerancia 0.05 USD con la tasa BCV del servidor.
+R8 Anticipo: no cruza locales; los anticipos que se aplican a un crédito nuevo son los del mismo local.
+R9 Indexación: permiso revalorizar-credito más alcance de local; solo créditos pendientes de la cuenta del local seleccionado. Anular: solo admin, motivo obligatorio; crédito pagado -> excedente a anticipo del local.
+R10 Eliminar crédito: solo el último crédito de la cuenta, con permiso, sin anticipos; stock devuelto si tenía productos.
+R11 Edición y anulación de abonos: S4 + D10. La edición valida el cuadre igual que el registro y guarda la fecha.
+R12 Cifras: una sola fuente (EstadoCuentaService) para estado de cuenta, índice, PDF y cobranza.
+R13 Saldo a favor del cliente (clientes.saldo_a_favor): informativo, igual a la suma de anticipos de todos sus locales; lo actualiza siempre el servicio.
+
+4. LÍNEA BASE DE DATOS (volcado del 30-11-2026 13:10)
+192 clientes, 885 créditos (581 pagados, 301 pendientes, 3 anticipos), 325 abonos, 786 detalles, 7 indexaciones, 908 ventas, 6 cajas.
+
+Saldos coherentes en 882 de 882 créditos no anticipo. 79 clientes con deuda por 6.359,96 USD, todos con límite > 0 y sin exceder.
+
+Todos los créditos están en local 3 (879) o 5 (6). Legado exento: caja 1 (160 ventas con local de venta 3 y caja del local 1: 70 CRD-, 85 MIG-, 5 FAC-) y abonos 1 a 10 (211,91 USD).
+
+Ningún cliente tiene créditos en más de un local (cliente 197: alta en local 3, opera en 5). Ningún no admin operó fuera de su local.
+
+Estados del enum de creditos: pendiente, pagado, vencido, revalorizado, anticipo (no existe 'anulado').
+
+Cajas 5 (local 3) y 6 (local 5) abiertas desde el 12-oct y el 27-oct respectivamente. Fechas de créditos escritas a mano (557 de 732).
+Invariantes para el health_check (se corre antes y después de cada entrega; 0 filas = bien):
+I1 creditos.id_local = ventas.id_local (tras M6). I2 abonos_credito.id_local = cajas.id_local, salvo abonos 1 a 10. I3 abono_detalles: crédito y abono con el mismo cliente y local. I4 saldo = monto inicial + indexaciones aplicadas - abonos no anulados (ya cumple). I5 estado coherente con saldo. I6 un solo anticipo con saldo por (cliente, local). I7 clientes.saldo_a_favor = suma de anticipos. I8 credito_intereses.id_local = creditos.id_local.
+
+5. ESQUEMA (migraciones con down(); SQL equivalente por si no hay terminal)
+M1 clientes: credito_bloqueado (tinyint, 0), bloqueado_por (FK users, null), bloqueado_en (datetime, null), motivo_bloqueo (varchar 255, null). limite_credito ya es NOT NULL DEFAULT 0.
+M2 id_local en creditos, abonos_credito, credito_intereses: nullable -> relleno -> NOT NULL + FK a local + índices (creditos: id_cliente, id_local, estado; abonos_credito: id_cliente, id_local, estado; credito_intereses: id_local). Relleno: creditos.id_local = ventas.id_local; abonos_credito.id_local = local de los créditos aplicados (caja local si no hay detalles); credito_intereses.id_local = creditos.id_local.
+M3 abonos_credito.registrado_en (timestamp, default CURRENT_TIMESTAMP, no editable por usuario; relleno con updated_at de los existentes). Sirve para la ventana de 48 horas, porque created_at es la fecha escrita por el usuario.
+M4 auditoria_sistema: id_cliente e id_local (nullable) para que el visor muestre el cliente en los UPDATE; el visor usa COALESCE(columna, JSON). El observer las llena desde el modelo.
+Nota: el PIN, el POS y el cierre de caja NO se tocan en esta versión (se quita la migración del PIN).
+
+6. FASES
+F0 Línea base [S]
+Etiqueta git (pre-creditos-v2), respaldo completo, re-sincronizar la copia, guardar route:list y gates, escribir health_check.sql (I1 a I8) y correr en servidor y copia.
+
+F1 Datos [S]
+Hecho por el usuario: crédito 336 y saldo a favor del cliente 166. Pendiente: confirmar la lista de legado (caja 1), unificar monto_inicial de los anticipos (989 tiene 50, los otros 0) y recalcular clientes.saldo_a_favor con el mismo criterio para todos.
+
+F2 Migraciones M1 a M4 [M]
+Probar migrate y rollback en la copia; relleno de M2 con informe de anomalías antes del NOT NULL.
+
+F3 Núcleo [L]
+3.1 Contexto de caja: resolver local (no admin: su local; admin: el elegido) y obtener la caja abierta del local; mensajes claros (ya existe resolverLocal y obtenerCajaActiva; se centralizan).
+3.2 Alcance por local: scopes y Policies (cuenta, abonar, crear crédito, indexar, anular indexación, editar y anular abono, eliminar crédito, bloquear, ver global).
+3.3 Middleware de usuario habilitado (R2).
+3.4 EstadoCuentaService: resumen(cliente, local) y resumenGlobal(cliente); fórmulas únicas (disponible = límite - deuda global; % completado = abonado / (monto inicial + indexaciones)).
+3.5 ElegibilidadCreditoService: R5 con lockForUpdate sobre el cliente.
+3.6 Auditoría: observer con id_cliente e id_local (M4), exclusión opcional de campos secretos (pin, password, remember_token) y revisión de llamadas que no pasan por el modelo (update por query builder, DB::table, increment/decrement) en las tablas del módulo.
+3.7 Excepción de negocio única para mensajes de error (sin 500).
+3.8 config/creditos.php: tolerancia de cuadre 0.05, ventana de edición 48 horas.
+
+F4 Operaciones [L]
+4.1 registrarAbono: FIFO por local; excedente o abono sin deuda a un único anticipo de la cuenta; id_local del abono; bloqueo por cliente contra doble envío; desglose validado en servidor.
+4.2 updateAbono y anularAbono: S4 + D10 (por cuenta, ventana 48 h con registrado_en); el excedente actualiza el mismo anticipo de la cuenta; validación de cuadre y fecha guardada; se alinean los estados usados (solo 'pendiente').
+4.3 Crédito directo (storeDirecto y storeDirectoGeneral): local y caja por 3.1; elegibilidad R5 (límite 0 = rechazo, bloqueo); anticipos aplicados solo del mismo local; PIN igual que hoy.
+4.4 Indexación: aplicarInteres por cuenta (admin elige local); anularInteres: motivo obligatorio, solo admin, excedente a anticipo si el crédito estaba pagado.
+4.5 Eliminar crédito (destroy): último crédito de la cuenta; el anticipo de respaldo con el local de la venta del crédito (corrige auth()->user()->id_local ?? 1); abonos reasignados solo dentro del mismo local.
+4.6 Reembolsos: deshabilitados; ocultar los botones y las rutas devuelven "no disponible".
+
+F5 Clientes e índice [M]
+5.1 Alta con id_local = local de alta; búsqueda global; límite editable con permiso y auditoría.
+5.2 Bloqueo y desbloqueo global con motivo, auditoría y aviso (R6).
+5.3 CreditoController::index: clientes con cualquier crédito en el local seleccionado (incluye pagados), sumas solo de activos (cliente 111 como prueba); paginación de servidor si crece.
+
+F6 Vistas y reportes [L]
+show: selector de local para el admin (una cuenta por vez, sin sumar); encabezado con límite, deuda global y disponible (globales); bloque de la cuenta del local; corrección del % completado y del disponible; límite 0 = "Sin crédito"; badge de bloqueo con quién y cuándo; botones según permiso y regla (eliminar solo el último, editar y anular solo el último dentro de la ventana); modal de anticipo; modal de editar con cuadre y fecha; modal de indexación estático con el local; ocultar Gestionar saldo; route() en lugar de URLs fijas.
+Cobranza, PDF estado de cuenta, productos e historial por fecha: por local, con las mismas cifras (R12).
+
+F7 Limpieza [M]
+Renombrar la relación AbonoCredito::detalles() a aplicaciones() (conflicto con la columna detalles), con búsqueda global; quitar código muerto del reembolso y modal_anular_interes si no se usa.
+
+7. ENTREGAS
+A Fundación (F0, F1, F2, F3). B Abonos y saldo a favor (4.1, 4.2, 4.6 y vistas). C Crédito directo, límite, bloqueo y clientes (4.3, F5, vistas). D Indexación y eliminación (4.4, 4.5, vistas). E Reportes y limpieza (resto F6, F7).
+Cada entrega: backend y pantalla juntos, probada en la copia, respaldo, health_check igual o mejor que la línea base.
+
+8. PRUEBAS DE ACEPTACIÓN
+T1 Vendedor y encargado solo operan su local; URL directa o id_local alterado -> denegado. T2 Admin ve una cuenta por local; nunca mezcla. T3 No admin ve de otros locales solo deuda global y disponible. T4 Abono sin caja abierta del local -> rechazado. T5 Abono con caja de otro local alterando el formulario -> rechazado. T6 Abono exacto, parcial multi-crédito (FIFO por local), con excedente y sin deuda; un solo anticipo por cuenta. T7 Doble envío -> un solo abono. T8 Desglose que no cuadra -> rechazado. T9 Editar último abono: guarda desglose y fecha, valida cuadre; no último, caja cerrada, operaciones posteriores o fuera de 48 h (encargado) -> rechazado; admin dentro de caja abierta -> permitido con auditoría. T10 Anular último abono: revierte saldos y anticipo. T11 Crédito directo: límite 0, bloqueado o sobre el límite global -> rechazado; dos solicitudes simultáneas en distintos locales no superan el límite. T12 Anticipo del local A no se aplica ni se ve en B. T13 FIFO: abono en A solo reduce créditos de A. T14 Bloqueo desde A bloquea créditos en B; abonos siguen. T15 Indexación solo con permiso y sobre la cuenta elegida; anular exige motivo; crédito pagado -> excedente a anticipo sin caja. T16 Eliminar crédito: solo el último de la cuenta; anticipo de respaldo con el local correcto. T17 Cliente 111 aparece en el índice con solo créditos pagados. T18 Estado de cuenta, PDF e índice con las mismas cifras (crédito 100, abonado 60 -> 60 %, disponible = límite - 40). T19 Reembolsos ocultos y rutas "no disponible". T20 Usuario inactivo o sin asignación -> no opera. T21 Auditoría: cada operación deja registro con id_cliente e id_local visible en el visor. T22 Ninguna operación del módulo usa UPDATE por query builder sobre tablas auditadas. T23 Rendimiento del estado de cuenta (EXPLAIN de las consultas principales). T24 health_check I1 a I8 en verde tras cada entrega.
+
+9. DESPLIEGUE Y REVERSA
+Antes: respaldo (mysqldump) y etiqueta git; modo mantenimiento. Despliegue: git pull de la rama de la entrega, composer install --no-dev --optimize-autoloader, php artisan migrate --force, limpiar y regenerar cachés, quitar modo mantenimiento, health_check y pruebas rápidas (T4, T6, T11, T13).
+Reversa: volver a la etiqueta anterior, migrate:rollback --step=N y, si hace falta, restaurar el respaldo. Compatibilidad: PHP 8.1 a 8.4 (el servidor corre PHP 8.4): tipos nullable explícitos (?Tipo), sin funciones de 8.2 o superior.
+
+10. RIESGOS
+Cajas abiertas por semanas (por eso la ventana de 48 h); caja compartida entre usuarios; fechas escritas a mano (se usa registrado_en y auditoría); corregir un abono muy antiguo exige ajuste, no edición; renombre de relación al final; observer sin cobertura de updates por query builder; scripts de datos manuales sin auditoría.
+
+11. INSUMOS ANTES DE PROGRAMAR
+Memoria principal y adendas 1 a 6 (criterios C1 a C58) para contrastar; CreditoService; modelos (Cliente, Credito, AbonoCredito, AbonoDetalle, CreditoInteres, Caja, User); routes/web.php y AuthServiceProvider (Gates); AuditoriaObserver (ya visto). Si hay terminal en el servidor para migraciones (se asume sí por el uso de Git).
+

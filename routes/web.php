@@ -159,9 +159,11 @@ Route::middleware(['auth'])->group(function () {
     // --- MÓDULO DE CLIENTES ---
     Route::post('/clientes-ajax', [ClienteController::class, 'storeAjax'])->name('clientes.store_ajax');
     Route::post('clientes/store-rapido', [ClienteController::class, 'storeRapido'])->name('clientes.storeRapido');
-    Route::get('/clientes/{id}/verificar-deuda', [ClienteController::class, 'getDeudaPendiente'])->name('clientes.deuda');
+    Route::get('clientes/verificar-cedula', [ClienteController::class, 'verificarCedula'])
+        ->name('clientes.verificarCedula');
     Route::get('clientes/pendientes', [ClienteController::class, 'listaActivar'])->name('clientes.pendientes');
     Route::patch('clientes/{id}/activar', [ClienteController::class, 'activar'])->name('clientes.activar');
+
     Route::resource('clientes', ClienteController::class)->except(['create', 'store']);
 
     // --- GESTIÓN DE CAJA ---
@@ -212,10 +214,16 @@ Route::middleware(['auth'])->group(function () {
       Route::post('/{id}/revalorizar', [CreditoController::class, 'revalorizar'])->name('creditos.revalorizar');
       Route::post('/abono/{id}/anular', [CreditoController::class, 'anularAbono'])->name('abonos.anular');
       Route::post('/{id}/aplicar-interes', [CreditoController::class, 'aplicarInteres'])->name('creditos.aplicarInteres');
-      Route::post('/interes/{id}/anular', [CreditoController::class, 'anularInteres'])->name('creditos.interes.anular');
+      Route::post('/interes/{id}/anular', [CreditoController::class, 'anularInteres'])
+          ->name('creditos.interes.anular')
+          ->middleware('can:anular-interes');
       Route::post('/cliente/{id_cliente}/procesar-reembolso', [CreditoController::class, 'procesarReembolso'])->name('creditos.procesarReembolso');
       Route::post('/cliente/{id}/directo', [CreditoController::class, 'storeDirecto'])->name('creditos.directo.store');
 
+      Route::post('/cliente/{id}/bloquear', [CreditoController::class, 'bloquearCredito'])
+          ->name('creditos.bloquear');
+      Route::post('/cliente/{id}/desbloquear', [CreditoController::class, 'desbloquearCredito'])->name('creditos.desbloquear');
+      Route::get('/cliente/{cliente}/resumen', [CreditoController::class, 'resumenCliente'])->name('creditos.cliente.resumen');
       // 3. Rutas comodín genéricas (Al final)
       Route::get('/{id}', [CreditoController::class, 'show'])->name('creditos.show');
       Route::delete('/{id}', [CreditoController::class, 'destroy'])->name('creditos.destroy');

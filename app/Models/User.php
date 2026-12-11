@@ -83,4 +83,9 @@ class User extends Authenticatable
     {
         return $this->locales()->wherePivot('status', 'activo')->pluck('local.id')->toArray();
     }
+
+    public function cliente()
+    {
+        return $this->hasOne(\App\Models\Cliente::class, 'user_id');
+    }
 }
