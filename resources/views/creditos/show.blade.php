@@ -295,7 +295,7 @@
                                <tbody>
                                    @forelse($cliente->creditos as $credito)
                                    @php
-                                       $esAnticipo = $credito->estado === 'anticipo' || $credito->saldo_pendiente < 0;
+                                       $esAnticipo = $credito->estado === 'anticipo';
                                    @endphp
                                    <tr class="{{ $esAnticipo ? 'table-info' : '' }}">
                                        {{-- 1. Fecha --}}
@@ -367,7 +367,14 @@
                                            @elseif($credito->estado === 'anulado')
                                                <span class="badge badge-light border text-muted">Anulado</span>
                                            @else
-                                               <button type="button" class="btn btn-danger btn-sm btn-modal-eliminar-nuevo" ...mismos atributos...>
+                                               <button type="button"
+                                                       class="btn btn-danger btn-sm btn-modal-eliminar-nuevo"
+                                                       data-id="{{ $credito->id }}"
+                                                       data-codigo="{{ $credito->venta->codigo_factura ?? 'CRD-' . $credito->id }}"
+                                                       data-monto="{{ number_format($credito->monto_inicial, 2) }}"
+                                                       data-saldo="{{ number_format($credito->saldo_pendiente, 2) }}"
+                                                       data-tieneproductos="{{ ($credito->venta && $credito->venta->detalles->isNotEmpty()) ? '1' : '0' }}"
+                                                       title="Eliminar Crédito #{{ $credito->id }}">
                                                    <i class="fas fa-trash-alt"></i>
                                                </button>
                                            @endif
