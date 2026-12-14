@@ -27,7 +27,11 @@ use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\CorrelativoController;
 use App\Http\Controllers\PromocionReglaController;
 use App\Http\Controllers\AuditoriaSistemaController;
+use App\Http\Controllers\LandingController;
 
+Route::get('/portal', [LandingController::class, 'index'])->name('landing');
+Route::get('/catalogo', [LandingController::class, 'catalogo'])->name('landing.catalogo');
+Route::get('/producto/{insumo}', [LandingController::class, 'show'])->name('landing.producto');
 /*
 |-------------------------------------------------------------------------- 
 | Web Routes
