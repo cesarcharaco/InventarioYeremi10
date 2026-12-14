@@ -190,6 +190,7 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/ventas/verificar-pin', [VentaController::class, 'verificarPin'])->name('ventas.verificar_pin');
         Route::post('/ventas/presupuesto', [VentaController::class, 'generarPresupuesto'])->name('ventas.presupuesto');
         Route::post('ventas/{id}/anular', [VentaController::class, 'anular'])->name('ventas.anular');
+        Route::get('ventas/buscar-insumos', [VentaController::class, 'buscarInsumos'])->name('ventas.buscar_insumos');
         Route::resource('ventas', VentaController::class);
         Route::get('/ventas/proximo-correlativo-nota', [VentaController::class, 'getProximoCorrelativo'])->name('ventas.correlativo');
     });

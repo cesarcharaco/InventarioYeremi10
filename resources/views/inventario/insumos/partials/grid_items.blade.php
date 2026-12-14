@@ -51,16 +51,17 @@
         </div>
       </div>
 
-      {{-- Imagen con miniatura y respaldo de seguridad inteligente --}}
-      @php
-          $nombreArchivo = basename($foto->ruta);
-          $rutaThumbFisica = public_path('albumes/thumbs/' . $nombreArchivo);
-          $rutaThumb = file_exists($rutaThumbFisica) 
-                       ? asset('albumes/thumbs/' . $nombreArchivo) 
-                       : asset($foto->ruta);
-      @endphp
-      <div style="height: 200px; background-color: #f8f9fa; overflow: hidden; cursor: pointer;" class="d-flex align-items-center justify-content-center" onclick="abrirVisorFacebookDynamic({{ $foto->id }})">
-        <img src="{{ $rutaThumb }}" class="card-img-top" alt="{{ $foto->titulo }}" style="width: 100%; height: 100%; object-fit: cover;">
+      {{-- Imagen con miniatura WebP y carga diferida --}}
+      <div style="aspect-ratio: 4 / 3; background-color: #f8f9fa; overflow: hidden; cursor: pointer;"
+           class="d-flex align-items-center justify-content-center"
+           onclick="abrirVisorFacebookDynamic({{ $foto->id }})">
+        <img src="{{ $foto->thumb }}"
+             class="card-img-top"
+             alt="{{ $foto->titulo }}"
+             width="400" height="300"
+             loading="lazy"
+             decoding="async"
+             style="width: 100%; height: 100%; object-fit: cover;">
       </div>
 
       <div class="card-body p-2 text-center bg-light">

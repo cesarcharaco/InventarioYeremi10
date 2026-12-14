@@ -210,17 +210,19 @@
 @section('scripts')
 <script>
   const albumFotos = [
-    @foreach($fotos as $foto)
-      {
-        id: {{ $foto->id }},
-        ruta: "{{ asset($foto->ruta) }}",
-        titulo: "{{ addslashes($foto->titulo ?: 'Sin título') }}",
-        producto: "{{ addslashes(optional($foto->insumo)->producto ?? 'Sin producto') }}",
-        serial: "{{ addslashes(optional($foto->insumo)->serial ?? 'N/A') }}",
-        descripcion: "{{ addslashes(optional($foto->insumo)->descripcion ?? 'Sin descripción registrada.') }}"
-      },
-    @endforeach
-  ];
+      @foreach($fotos as $foto)
+        {
+          id: {{ $foto->id }},
+          ruta: "{{ asset($foto->ruta) }}",
+          thumb: "{{ $foto->thumb }}",
+          large: "{{ $foto->large }}",
+          titulo: "{{ addslashes($foto->titulo ?: 'Sin título') }}",
+          producto: "{{ addslashes(optional($foto->insumo)->producto ?? 'Sin producto') }}",
+          serial: "{{ addslashes(optional($foto->insumo)->serial ?? 'N/A') }}",
+          descripcion: "{{ addslashes(optional($foto->insumo)->descripcion ?? 'Sin descripción registrada.') }}"
+        },
+      @endforeach
+    ];
 
   let currentIndex = 0;
   let page = 1;
@@ -228,14 +230,15 @@
   let loading = false;
 
   function abrirVisorFacebookDynamic(fotoId) {
-    let index = albumFotos.findIndex(f => f.id === fotoId);
-    if (index !== -1) {
-      currentIndex = index;
-      actualizarContenidoVisor();
-      document.getElementById('fbLightboxModal').style.display = 'block';
-      document.body.style.overflow = 'hidden';
+      let index = albumFotos.findIndex(f => f.id === fotoId);
+      if (index !== -1) {
+        currentIndex = index;
+        actualizarContenidoVisor();
+        precargarVecinos();
+        document.getElementById('fbLightboxModal').style.display = 'block';
+        document.body.style.overflow = 'hidden';
+      }
     }
-  }
 
   function cerrarVisorFacebook() {
     document.getElementById('fbLightboxModal').style.display = 'none';
@@ -243,18 +246,35 @@
   }
 
   function cambiarFoto(direccion) {
-    currentIndex += direccion;
-    if (currentIndex >= albumFotos.length) {
-      currentIndex = 0;
-    } else if (currentIndex < 0) {
-      currentIndex = albumFotos.length - 1;
+      currentIndex += direccion;
+      if (currentIndex >= albumFotos.length) {
+        currentIndex = 0;
+      } else if (currentIndex < 0) {
+        currentIndex = albumFotos.length - 1;
+      }
+      actualizarContenidoVisor();
+      precargarVecinos();
     }
-    actualizarContenidoVisor();
-  }
 
   function actualizarContenidoVisor() {
     let fotoActual = albumFotos[currentIndex];
-    document.getElementById('fbLightboxImg').src = fotoActual.ruta;
+    let img = document.getElementById('fbLightboxImg');
+
+    // Muestra la miniatura al instante
+    img.src = fotoActual.thumb || fotoActual.large;
+    img.style.filter = 'blur(1px)';
+
+    // Luego carga la versión grande
+    let grande = new Image();
+    grande.onload = function () {
+      img.src = fotoActual.large;
+      img.style.filter = 'none';
+    };
+    grande.onerror = function () {
+      img.style.filter = 'none';
+    };
+    grande.src = fotoActual.large;
+
     document.getElementById('fbLightboxTitulo').textContent = fotoActual.titulo;
     document.getElementById('fbLightboxProducto').textContent = fotoActual.producto;
     document.getElementById('fbLightboxSerial').textContent = fotoActual.serial;
@@ -370,5 +390,16 @@
 
     $('[data-toggle="tooltip"]').tooltip();
   });
+
+  function precargarVecinos() {
+    [-1, 1].forEach(function (delta) {
+      let idx = currentIndex + delta;
+      if (idx < 0) idx = albumFotos.length - 1;
+      if (idx >= albumFotos.length) idx = 0;
+      if (albumFotos[idx] && albumFotos[idx].large) {
+        new Image().src = albumFotos[idx].large;
+      }
+    });
+  }
 </script>
 @endsection

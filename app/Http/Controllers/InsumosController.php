@@ -234,7 +234,7 @@ class InsumosController extends Controller
                 $gerentes = User::whereIn('role', ['admin', 'encargado','almacenista'])->get();
                 $detalles = [
                     'titulo'  => '¡Stock Inicial Bajo!',
-                    'mensaje' => "El producto {$insumo->producto} inició con stock crítico en " . count($localesConStockBajo) . " local(es).",
+                    'mensaje' => "El producto: {$insumo->serial} - {$insumo->producto}: {$insumo->descripcion} inició con stock crítico en " . count($localesConStockBajo) . " local(es).",
                     'url' => route('insumos.index', ['buscar' => $insumo->serial]),
                     'icono'   => 'fas fa-exclamation-triangle'
                 ];
@@ -840,68 +840,67 @@ class InsumosController extends Controller
     {
         Gate::authorize('gestionar-insumos');
 
-        // Aumentamos el límite de validación a 20MB (20480 KB) para permitir fotos profesionales de alta calidad
         $request->validate([
-            'fotos'   => 'required',
             'fotos.*' => 'required|image|mimes:jpeg,png,jpg,webp|max:20480',
-            'titulo'  => 'nullable|string|max:150'
+            'titulo'  => 'nullable|string|max:150',
         ]);
 
         $insumo = Insumos::with('fotos')->findOrFail($id);
 
         if ($request->hasFile('fotos')) {
-            // FIX: se filtran primero los archivos válidos y el índice aleatorio
-            // se calcula sobre esa lista. Antes, si el archivo que caía en el
-            // índice aleatorio era inválido (continue), el insumo quedaba sin
-            // foto principal.
             $files = array_values(array_filter($request->file('fotos'), function ($file) {
                 return $file->isValid();
             }));
 
-            if (count($files) > 0) {
-                $tienePrincipal = $insumo->fotos->where('es_principal', true)->count() > 0;
-                $randomIndex = (!$tienePrincipal) ? rand(0, count($files) - 1) : -1;
-                $tituloBase = $request->input('titulo');
+            if (count($files) === 0) {
+                return redirect()->back()->with('error', 'No se recibió ninguna imagen válida.');
+            }
 
-                // Directorio para miniaturas de carga rápida
-                $thumbPathDir = public_path('albumes/thumbs');
-                if (!file_exists($thumbPathDir)) {
-                    mkdir($thumbPathDir, 0755, true);
+            $tienePrincipal = $insumo->fotos->where('es_principal', true)->count() > 0;
+            $randomIndex    = !$tienePrincipal ? rand(0, count($files) - 1) : -1;
+            $tituloBase     = $request->input('titulo');
+
+            $thumbPathDir = public_path('albumes/thumbs');
+            $largePathDir = public_path('albumes/large');
+
+            foreach ([$thumbPathDir, $largePathDir] as $dir) {
+                if (!file_exists($dir)) {
+                    mkdir($dir, 0755, true);
+                }
+            }
+
+            foreach ($files as $index => $file) {
+                $nombreArchivo = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+
+                $file->move(public_path('albumes'), $nombreArchivo);
+                $pathOriginal = 'albumes/' . $nombreArchivo;
+
+                $base = pathinfo($nombreArchivo, PATHINFO_FILENAME);
+
+                $this->generarMiniatura(public_path($pathOriginal), $thumbPathDir . '/' . $base . '.webp', 400, 400, 75);
+                $this->generarMiniatura(public_path($pathOriginal), $largePathDir . '/' . $base . '.webp', 1600, 1600, 78);
+
+                $esPrincipal = ($index === $randomIndex);
+                if ($esPrincipal) {
+                    $tienePrincipal = true;
                 }
 
-                foreach ($files as $index => $file) {
-                    // Nombre único compartido para el original y su miniatura
-                    $nombreArchivo = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-
-                    // 1. GUARDAR LA FOTO ORIGINAL INTACTA en public/albumes
-                    $file->move(public_path('albumes'), $nombreArchivo);
-                    $pathOriginal = 'albumes/' . $nombreArchivo;
-
-                    // 2. GENERAR MINIATURA LIGERA (400x400px) para que la galería vuele sin afectar el original
-                    $this->generarMiniatura(public_path($pathOriginal), $thumbPathDir . '/' . $nombreArchivo, 400, 400, 75);
-
-                    $esPrincipal = (!$tienePrincipal && $index === $randomIndex);
-
-                    if ($esPrincipal) {
-                        $tienePrincipal = true;
-                    }
-
-                    if (!empty($tituloBase)) {
-                        $tituloFinal = count($files) > 1 ? "{$tituloBase} (" . ($index + 1) . ")" : $tituloBase;
-                    } else {
-                        $tituloFinal = pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
-                    }
-
-                    $insumo->fotos()->create([
-                        'ruta'         => $pathOriginal,
-                        'titulo'       => $tituloFinal,
-                        'es_principal' => $esPrincipal
-                    ]);
+                if (!empty($tituloBase)) {
+                    $tituloFinal = count($files) > 1 ? $tituloBase . ' ' . ($index + 1) : $tituloBase;
+                } else {
+                    $tituloFinal = pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
                 }
+
+                $insumo->fotos()->create([
+                    'ruta'         => $pathOriginal,
+                    'titulo'       => $tituloFinal,
+                    'es_principal' => $esPrincipal,
+                ]);
             }
         }
 
-        return redirect()->route('insumos.album', $id)->with('success', 'Fotografías de alta calidad agregadas con éxito.');
+        return redirect()->route('insumos.album', $id)
+            ->with('success', 'Fotografías de alta calidad agregadas con éxito.');
     }
 
     public function albumUpdateFoto(Request $request, $fotoId)
@@ -969,12 +968,13 @@ class InsumosController extends Controller
         if ($request->ajax()) {
             $fotosData = $fotos->map(function($foto) {
                 $nombreArchivo = basename($foto->ruta);
-                $rutaThumb = asset('albumes/thumbs/' . $nombreArchivo);
+                //$rutaThumb = asset('albumes/thumbs/' . $nombreArchivo);
 
                 return [
                     'id' => $foto->id,
                     'ruta' => asset($foto->ruta),
-                    'thumb' => $rutaThumb,
+                    'thumb' => $foto->thumb,
+                    'large' => $foto->large,
                     'titulo' => $foto->titulo ?: 'Sin título',
                     'producto' => optional($foto->insumo)->producto ?? 'Sin producto',
                     'serial' => optional($foto->insumo)->serial ?? 'N/A',

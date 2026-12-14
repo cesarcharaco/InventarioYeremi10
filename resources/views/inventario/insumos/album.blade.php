@@ -376,6 +376,8 @@
         @foreach($insumo->fotos as $foto)
           {
             ruta: "{{ asset($foto->ruta) }}",
+            thumb: "{{ $foto->thumb }}",
+            large: "{{ $foto->large }}",
             titulo: "{{ addslashes($foto->titulo ?: 'Sin título') }}"
           },
         @endforeach
@@ -386,6 +388,7 @@
       function abrirVisorFacebook(index) {
         currentIndex = index;
         actualizarContenidoVisor();
+        precargarVecinos();
         document.getElementById('fbLightboxModal').style.display = 'block';
         document.body.style.overflow = 'hidden';
       }
@@ -403,11 +406,26 @@
           currentIndex = albumFotos.length - 1;
         }
         actualizarContenidoVisor();
+        precargarVecinos();
       }
 
       function actualizarContenidoVisor() {
         let fotoActual = albumFotos[currentIndex];
-        document.getElementById('fbLightboxImg').src = fotoActual.ruta;
+        let img = document.getElementById('fbLightboxImg');
+
+        img.src = fotoActual.thumb || fotoActual.large;
+        img.style.filter = 'blur(1px)';
+
+        let grande = new Image();
+        grande.onload = function () {
+          img.src = fotoActual.large;
+          img.style.filter = 'none';
+        };
+        grande.onerror = function () {
+          img.style.filter = 'none';
+        };
+        grande.src = fotoActual.large;
+
         document.getElementById('fbLightboxTitulo').textContent = fotoActual.titulo;
       }
 
@@ -422,5 +440,16 @@
           }
         }
       });
+
+      function precargarVecinos() {
+        [-1, 1].forEach(function (delta) {
+          let idx = currentIndex + delta;
+          if (idx < 0) idx = albumFotos.length - 1;
+          if (idx >= albumFotos.length) idx = 0;
+          if (albumFotos[idx] && albumFotos[idx].large) {
+            new Image().src = albumFotos[idx].large;
+          }
+        });
+      }
 </script>
 @endsection

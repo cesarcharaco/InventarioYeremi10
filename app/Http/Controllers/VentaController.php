@@ -135,37 +135,7 @@ public function create()
     // --- Definir descuentos permitidos ---
     $descuentos = [10, 15, 20, 25, 30, 35, 40, 45, 50];
 
-    // Carga de productos (Insumos) con stock y cálculo de ofertas activas para el local actual
-    $hoy = Carbon::today();
     
-    $productos = Insumos::with(['existencias' => function($q) use ($local) {
-        $q->where('id_local', $local->id);
-    }])
-    ->leftJoin('promociones_reglas as pr', function($join) use ($local, $hoy) {
-        $join->where('pr.local_id', $local->id)
-             ->where('pr.activo', 1)
-             ->whereDate('pr.fecha_inicio', '<=', $hoy)
-             ->whereDate('pr.fecha_fin', '>=', $hoy)
-             ->where(function($q) {
-                 $q->where(function($sub) {
-                     $sub->where('pr.alcance', 'insumo')
-                         ->whereColumn('pr.referencia_id', 'insumos.id');
-                 })->orWhere(function($sub) {
-                     $sub->where('pr.alcance', 'categoria')
-                         ->whereColumn('pr.referencia_id', 'insumos.categoria_id');
-                 });
-             });
-    })
-    ->whereHas('existencias', function($q) use ($local) {
-        $q->where('id_local', $local->id)->where('cantidad', '>', 0);
-    })
-    ->select(
-        'insumos.*',
-        DB::raw('COALESCE(pr.porcentaje_descuento, 0) as porcentaje_descuento'),
-        DB::raw('CASE WHEN pr.id IS NOT NULL THEN 1 ELSE 0 END as en_oferta'),
-        DB::raw('CASE WHEN pr.id IS NOT NULL THEN insumos.precio_venta_usd - (insumos.precio_venta_usd * pr.porcentaje_descuento / 100) ELSE insumos.precio_venta_usd END as precio_oferta')
-    )
-    ->get();
 
     $clientes = Cliente::where('activo', 'activo')
     ->withSum(['creditos as saldo_pendiente_total' => function ($q) use ($local) {
@@ -176,8 +146,7 @@ public function create()
     $categorias = Categoria::orderBy('categoria', 'asc')->get();
     $modelosVenta = ModeloVenta::orderBy('modelo', 'asc')->get();
 
-    return view('ventas.create', compact(
-        'productos', 
+    return view('ventas.create', compact( 
         'clientes', 
         'local', 
         'caja', 
@@ -695,7 +664,7 @@ public function create()
         // 6. Preparar mensaje para notificación
         $detalles = [
             'titulo'  => '🔐 Solicitud de PIN de Autorización',
-            'mensaje' => "{$user->name} en {$local->nombre} solicita PIN para venta de {$request->monto_total}$. Código PIN: {$pinPlano}",
+            'mensaje' => "{$user->name} en {$local->nombre} solicita PIN para venta de {$request->monto_total}$.",
             'url'     => route('notifications.index'),
             'icono'   => 'fas fa-key text-warning'
         ];
@@ -916,5 +885,89 @@ public function create()
                 'message' => 'Ocurrió un error al anular la venta: ' . $e->getMessage()
             ], 500);
         }
+    }
+
+    public function buscarInsumos(Request $request)
+    {
+        if (Gate::denies('operar-caja')) {
+            return response()->json(['results' => []], 403);
+        }
+
+        $local = Auth::user()->localActual();
+        if (!$local) {
+            return response()->json(['results' => []]);
+        }
+
+        $term  = trim((string) $request->get('q', ''));
+        $words = preg_split('/\s+/', $term, -1, PREG_SPLIT_NO_EMPTY);
+        $hoy   = Carbon::today();
+
+        $query = Insumos::with(['existencias' => function ($q) use ($local) {
+                $q->where('id_local', $local->id);
+            }])
+            ->leftJoin('promociones_reglas as pr', function ($join) use ($local, $hoy) {
+                $join->where('pr.local_id', $local->id)
+                     ->where('pr.activo', 1)
+                     ->whereDate('pr.fecha_inicio', '<=', $hoy)
+                     ->whereDate('pr.fecha_fin', '>=', $hoy)
+                     ->where(function ($q) {
+                         $q->where(function ($sub) {
+                             $sub->where('pr.alcance', 'insumo')
+                                 ->whereColumn('pr.referencia_id', 'insumos.id');
+                         })->orWhere(function ($sub) {
+                             $sub->where('pr.alcance', 'categoria')
+                                 ->whereColumn('pr.referencia_id', 'insumos.categoria_id');
+                         });
+                     });
+            })
+            ->whereHas('existencias', function ($q) use ($local) {
+                $q->where('id_local', $local->id)->where('cantidad', '>', 0);
+            })
+            ->select(
+                'insumos.*',
+                'pr.id as promocion_regla_id',
+                DB::raw('COALESCE(pr.porcentaje_descuento, 0) as porcentaje_descuento'),
+                DB::raw('CASE WHEN pr.id IS NOT NULL THEN 1 ELSE 0 END as en_oferta'),
+                DB::raw('CASE WHEN pr.id IS NOT NULL THEN insumos.precio_venta_usd - (insumos.precio_venta_usd * pr.porcentaje_descuento / 100) ELSE insumos.precio_venta_usd END as precio_oferta')
+            );
+
+        foreach ($words as $w) {
+            $like = '%' . $w . '%';
+            $query->where(function ($q) use ($like) {
+                $q->where('insumos.producto', 'like', $like)
+                  ->orWhere('insumos.descripcion', 'like', $like)
+                  ->orWhere('insumos.serial', 'like', $like);
+            });
+        }
+
+        // El serial exacto va primero (útil para el lector de código de barras)
+        if ($term !== '') {
+            $query->orderByRaw('insumos.serial = ? DESC', [$term]);
+        }
+
+        $items = $query->orderBy('insumos.producto')
+            ->limit(20)
+            ->get()
+            ->unique('id')
+            ->values()
+            ->map(function ($p) {
+                $stock = optional($p->existencias->first())->cantidad ?? 0;
+                return [
+                    'id'                   => (string) $p->id,
+                    'text'                 => $p->producto,
+                    'producto'             => $p->producto,
+                    'descripcion'          => $p->descripcion,
+                    'serial'               => $p->serial,
+                    'bcv'                  => (float) $p->precio_venta_usd,
+                    'bs'                   => (float) $p->precio_venta_bs,
+                    'stock'                => (int) $stock,
+                    'en_oferta'            => (int) $p->en_oferta,
+                    'precio_oferta'        => (float) $p->precio_oferta,
+                    'porcentaje_descuento' => (float) $p->porcentaje_descuento,
+                    'promocion_regla_id'   => $p->promocion_regla_id,
+                ];
+            });
+
+        return response()->json(['results' => $items]);
     }
 }

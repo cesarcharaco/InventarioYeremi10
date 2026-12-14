@@ -26,13 +26,39 @@
       50% { background-color: #c00; color: white; transform: scale(1.02); }
       100% { background-color: #ff3b3b; color: white; transform: scale(1); }
     }
+
+    .pos-compact .app-title { padding: 10px 20px; margin-bottom: 12px; }
+    .pos-compact .tile { padding: 12px 15px; margin-bottom: 12px; }
+
+    /* Grilla densa con scroll */
+    @media (min-width: 992px) {
+        .grid-venta { max-height: calc(100vh - 430px); min-height: 240px; overflow-y: auto; }
+    }
+    #tabla-ventas thead { position: sticky; top: 0; z-index: 2; }
+    #tabla-ventas td { padding: .4rem .6rem; vertical-align: middle; }
+    #tabla-ventas tbody tr.fila-venta:hover { background: #eef6ff; }
+    #tabla-ventas tbody tr.fila-venta.seleccionada { background: #d6ebff; outline: 2px solid #007bff; outline-offset: -2px; }
+    .change-cant { font-weight: bold; font-size: 1rem; }
+
+    /* Barra de totales fija */
+    .barra-totales { position: sticky; bottom: 0; z-index: 100; background: #212529; color: #fff;
+        padding: 10px 20px; border-radius: 6px; margin-top: 10px; box-shadow: 0 -4px 12px rgba(0,0,0,.25); }
+    .bt-item small { display: block; color: #adb5bd; font-size: .7rem; letter-spacing: .5px; }
+    .bt-total { font-size: 2rem; font-weight: 700; line-height: 1; }
+    .barra-totales { flex-wrap: wrap; }
+    .barra-totales kbd { background: #343a40; color: #fff; border: 1px solid #495057; padding: 2px 6px; border-radius: 3px; font-size: .75rem; }
 </style>
 
-<main class="app-content">
+<main class="app-content pos-compact">
     <div class="app-title">
         <div>
-            <h1><i class="fa fa-shopping-cart"></i> SAYER - POS | TASA: <strong>{{number_format($tasa_bcv, 2)}} Bs.</strong></h1>
-            <p>Sede: <strong>{{ $local->nombre }}</strong> | Responsable: <strong>{{ $caja->user->name }}</strong></p>
+            <h1 class="h4 mb-0"><i class="fa fa-shopping-cart"></i> SAYER - POS</h1>
+            <p class="mb-0">Sede: <strong>{{ $local->nombre }}</strong> | Responsable: <strong>{{ $caja->user->name }}</strong></p>
+        </div>
+        <div class="text-right">
+            <span class="badge badge-warning p-2" style="font-size: 1rem;">
+                TASA BCV: <strong>{{ number_format($tasa_bcv, 2) }} Bs.</strong>
+            </span>
         </div>
     </div>
     <div class="row">
@@ -68,87 +94,108 @@
             <div class="col-md-12">
                 <div class="tile">
                     <div class="row">
-                        <div class="col-md-4">
-                            <div class="form-group">
-                                <div class="input-group-append">
-                                        <button class="btn btn-primary" title="Agregar un nuevo cliente" type="button" data-toggle="modal" data-target="#modalClienteRapido"><i class="fa fa-user-plus"></i></button>
-                                    </div>
-                                <label class="font-weight-bold mb-2" style="font-size: 1.1rem;"><i class="fa fa-user"></i> Cliente
-                                <span id="info_cliente" style="display: none; margin-left: 10px; vertical-align: middle;">
-                                                <span class="badge badge-light border text-muted px-2 py-1" style="font-size: 0.85rem; font-weight: normal;">
-                                                    Límite: $<span id="cliente_limite">0</span>
-                                                </span>
-                                                
-                                                <span id="cliente_deuda_container" style="display: none;">
-                                                    <span class="badge badge-danger px-2 py-1 shadow-sm" style="font-size: 0.85rem;">
-                                                        Deuda: $<span id="cliente_deuda">0</span>
-                                                    </span>
-                                                </span>
-                                            </span></label>
-                                <div class="input-group">
-                                    <select name="id_cliente" id="id_cliente" class="form-control select2" required>
-                                        <option value="">Seleccione cliente...</option>
-                                        @foreach($clientes as $cliente)
-                                            {{-- PUNTO 1: Data-deuda agregado --}}
-                                            <option value="{{ $cliente->id }}" 
-                                                data-limite="{{ $cliente->limite_credito }}"
-                                                data-deuda="{{ $cliente->saldo_pendiente_total ?? 0 }}">
-                                                {{ $cliente->nombre }} ({{ $cliente->identificacion }}){{ !empty($cliente->alias) ? ' - Alias: ' . $cliente->alias : '' }}
-                                            </option>
-                                        @endforeach
-                                    </select>
-                                    
-                                    
 
+                        {{-- CLIENTE --}}
+                        <div class="col-md-4">
+                            <div class="form-group mb-2">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <label class="font-weight-bold mb-0">
+                                        <i class="fa fa-user"></i> Cliente
+                                        <span id="info_cliente" style="display: none; margin-left: 10px; vertical-align: middle;">
+                                            <span class="badge badge-light border text-muted px-2 py-1" style="font-size: 0.85rem; font-weight: normal;">
+                                                Límite: $<span id="cliente_limite">0</span>
+                                            </span>
+                                            <span id="cliente_deuda_container" style="display: none;">
+                                                <span class="badge badge-danger px-2 py-1 shadow-sm" style="font-size: 0.85rem;">
+                                                    Deuda: $<span id="cliente_deuda">0</span>
+                                                </span>
+                                            </span>
+                                        </span>
+                                    </label>
+                                    <button class="btn btn-primary btn-sm" title="Agregar un nuevo cliente" type="button" data-toggle="modal" data-target="#modalClienteRapido">
+                                        <i class="fa fa-user-plus"></i>
+                                    </button>
                                 </div>
+
+                                <select name="id_cliente" id="id_cliente" class="form-control select2" required>
+                                    <option value="">Seleccione cliente...</option>
+                                    @foreach($clientes as $cliente)
+                                        {{-- PUNTO 1: Data-deuda agregado --}}
+                                        <option value="{{ $cliente->id }}"
+                                            data-limite="{{ $cliente->limite_credito }}"
+                                            data-deuda="{{ $cliente->saldo_pendiente_total ?? 0 }}">
+                                            {{ $cliente->nombre }} ({{ $cliente->identificacion }}){{ !empty($cliente->alias) ? ' - Alias: ' . $cliente->alias : '' }}
+                                        </option>
+                                    @endforeach
+                                </select>
+
                                 {{-- Info de deuda para el cajero --}}
                                 <small id="info_deuda_cliente" class="form-text text-danger font-weight-bold"></small>
                             </div>
                         </div>
+
+                        {{-- CAPTURA + BUSCADOR --}}
                         <div class="col-md-8">
-                            <div class="form-group">
-                                @if('crear-configuracion')
-                                <div class="input-group-append">
-                                        <button class="btn btn-primary" title="Agregar un nuevo insumo" type="button" data-toggle="modal" data-target="#modalInsumoRapido"><i class="fa fa-cubes"></i><i class="fa fa-plus ml-1" style="font-size: 0.75rem; vertical-align: super;"></i></button>
+                            <div class="row">
+
+                                {{-- Código / Escáner --}}
+                                <div class="col-md-5">
+                                    <div class="form-group mb-2">
+                                        <div class="d-flex justify-content-between align-items-center mb-1">
+                                            <label class="font-weight-bold text-success mb-0">
+                                                <i class="fa fa-barcode"></i> Código / Escáner
+                                            </label>
+                                            <small class="text-muted">Enter agrega · 3*código = cantidad</small>
+                                        </div>
+                                        <div class="input-group">
+                                            <div class="input-group-prepend">
+                                                <span class="input-group-text bg-success text-white"><i class="fa fa-barcode"></i></span>
+                                            </div>
+                                            <input type="text" id="captura_codigo" class="form-control"
+                                                   placeholder="Escanee o escriba el serial"
+                                                   autocomplete="off" autofocus>
+                                            <div class="input-group-append">
+                                                <button type="button" class="btn btn-outline-success" id="btnAbrirCamara" title="Escanear con la cámara">
+                                                    <i class="fa fa-camera"></i> Cámara
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
-                                @endif
-                                <label class="font-weight-bold text-primary"><i class="fa fa-search"></i> Buscador de Insumos</label>
-                                <select id="buscador_insumos" class="form-control select2-custom">
-                                    <option value="">Buscar por producto, descripción o serial...</option>
-                                    @foreach($productos as $p)
-                                    @php 
-                                        $existenciaLocal = $p->existencias->where('id_local', $local->id)->first();
-                                        $stockLocal = $existenciaLocal ? $existenciaLocal->cantidad : 0; 
-                                    @endphp
-                                    <option value="{{ $p->id }}" 
-                                            data-producto="{{ $p->producto }}"
-                                            data-descripcion="{{ $p->descripcion }}"
-                                            data-bcv="{{ $p->precio_venta_usd }}"
-                                            data-bs="{{ $p->precio_venta_bs }}"
-                                            data-stock="{{ $stockLocal }}"
-                                            data-serial="{{ $p->serial }}"
-                                            data-en-oferta="{{ $p->en_oferta ? '1' : '0' }}"
-                                            data-precio-oferta="{{ $p->precio_oferta ?? 0 }}"
-                                            data-porcentaje-descuento="{{ $p->porcentaje_descuento ?? 0 }}"
-                                            data-promocion-id="{{ $p->promocion_regla_id ?? '' }}">
-                                        {{ $p->producto }} - {{ $p->descripcion }} ({{ $p->serial }})
-                                    </option>
-                                    @endforeach
-                                </select>
+
+                                {{-- Buscador de insumos --}}
+                                <div class="col-md-7">
+                                    <div class="form-group mb-2">
+                                        <div class="d-flex justify-content-between align-items-center mb-1">
+                                            <label class="font-weight-bold text-primary mb-0">
+                                                <i class="fa fa-search"></i> Buscador de Insumos
+                                            </label>
+                                            @can('crear-configuracion')
+                                                <button class="btn btn-primary btn-sm" title="Agregar un nuevo insumo" type="button" data-toggle="modal" data-target="#modalInsumoRapido">
+                                                    <i class="fa fa-cubes"></i><i class="fa fa-plus ml-1" style="font-size: 0.75rem; vertical-align: super;"></i>
+                                                </button>
+                                            @endcan
+                                        </div>
+                                        <select id="buscador_insumos" class="form-control select2-custom">
+                                            <option value="">Buscar por producto, descripción o serial...</option>
+                                        </select>
+                                    </div>
+                                </div>
 
                             </div>
                         </div>
+
                     </div>
                 </div>
             </div>
         </div>
 
         <div class="row">
-            <div class="col-md-8">
+            <div class="col-md-12">
                 <div class="tile">
                     <h3 class="tile-title text-primary">Detalle de la Venta</h3>
-                    <div class="table-responsive">
-                        <table class="table table-bordered" id="tabla-ventas">
+                    <div class="table-responsive grid-venta">
+                        <table class="table table-sm table-bordered table-hover" id="tabla-ventas">
                             <thead class="bg-primary text-white">
                                 <tr>
                                     <th>Producto</th>
@@ -163,13 +210,22 @@
                     </div>
                 </div>
             </div>
+        </div>
+    {{-- MODAL DE COBRO --}}
+    <div class="modal fade" id="modalCobro" tabindex="-1" role="dialog" data-backdrop="static">
+        <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
+            <div class="modal-content">
+                <div class="modal-header bg-dark text-white py-2">
+                    <h5 class="modal-title"><i class="fa fa-money"></i> Cobro</h5>
+                    <button type="button" class="close text-white" data-dismiss="modal">
+                        <span>&times;</span>
+                    </button>
+                </div>
+                <div class="modal-body">
 
-            <div class="col-md-4">
-                <div class="tile p-0 shadow">
-                    <div class="bg-dark text-white text-center p-3 rounded shadow">
+                    {{-- TOTAL A PAGAR --}}
+                    <div class="bg-dark text-white text-center p-3 rounded shadow mb-3">
                         <h6 class="mb-1 text-muted small">TOTAL A PAGAR</h6>
-
-                        {{-- Contenedor de Referencia (Solo se muestra si hay descuento) --}}
                         <div id="contenedor_referencia_original" style="display: none; line-height: 1.2;" class="mb-2">
                             <div class="text-muted small" style="text-decoration: line-through;">
                                 Antes: <span id="antes_usd">$ 0.00</span>
@@ -178,193 +234,216 @@
                                 ¡Ahorras: <span id="ahorro_usd">$ 0.00</span>!
                             </div>
                         </div>
-
-                        {{-- TUS IDS ORIGINALES (No se tocan) --}}
                         <h1 id="total_final_usd" class="display-4 font-weight-bold mb-0">$ 0.00</h1>
                         <p id="total_final_bs" class="text-warning mb-0" style="font-size: 1.4rem;">0.00 Bs</p>
                     </div>
-                    <div class="p-4">
-                        {{-- ==========================================
-                             INTERRUPTOR: MODO PRESUPUESTO / VENTA
-                             ========================================== --}}
-                        <div class="form-group mb-4 p-3 bg-light border rounded text-center shadow-sm">
-                            <label class="small font-weight-bold text-uppercase d-block mb-2 text-primary">
-                                <i class="fa fa-exchange"></i> Tipo de Operación
+
+                    {{-- DESCUENTO --}}
+                    <div class="form-group mb-3 p-3 border rounded shadow-sm" id="contenedor_descuento"
+                         style="background-color: {{ $ofertasActivas ? '#eef9ff' : '#f8f9fa' }};
+                                border: 1px solid {{ $ofertasActivas ? '#b3e5fc' : '#dee2e6' }};
+                                transition: all 0.3s ease;">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <label class="small font-weight-bold {{ $ofertasActivas ? 'text-info' : 'text-primary' }} mb-0">
+                                <i class="fa fa-tag"></i> Descuento Factura
                             </label>
-                            <div class="toggle-flip">
-                                <label>
-                                    <input type="checkbox" id="switchPresupuesto" name="es_presupuesto" value="1">
-                                    <span class="flip-indictor" data-toggle-on="PRESUPUESTO" data-toggle-off="VENTA">Modo</span>
-                                </label>
-                            </div>
-                            <small class="form-text text-muted mt-1" style="font-size: 0.75rem;">
-                                Activa para emitir cotización (sin afectar caja ni inventario).
+                            @if($ofertasActivas)
+                                <span class="badge badge-info shadow-sm" style="font-size: 0.7rem; letter-spacing: 0.5px;">
+                                    <i class="fa fa-star"></i> PROMO: {{ strtoupper($motivoOferta) }}
+                                </span>
+                            @else
+                                <span class="badge badge-light text-muted border" style="font-size: 0.65rem;">
+                                    Modo Estándar
+                                </span>
+                            @endif
+                        </div>
+                        <select id="porcentaje_descuento" name="porcentaje_descuento"
+                                class="form-control form-control-sm {{ $ofertasActivas ? 'border-info' : 'border-primary' }}"
+                                style="font-weight: bold; height: 35px;"
+                                {{ $ofertasActivas ? '' : 'disabled' }}>
+                            <option value="0">Sin descuento (0%)</option>
+                            @foreach($descuentos as $desc)
+                                <option value="{{ $desc }}">{{ $desc }}% de descuento</option>
+                            @endforeach
+                        </select>
+                        <div class="mt-2 d-flex align-items-center">
+                            <i class="fa fa-info-circle mr-1 {{ $ofertasActivas ? 'text-info' : 'text-muted' }}" style="font-size: 0.8rem;"></i>
+                            <small id="info-descuento" class="text-muted d-block" style="font-size: 0.7rem; line-height: 1.2;">
+                                @if($ofertasActivas)
+                                    Esta promoción permite aplicar descuentos a cualquier método de pago.
+                                @else
+                                    Descuento restringido: Solo se activa con pagos en divisas (Dólares/Zelle).
+                                @endif
                             </small>
                         </div>
-                        <div class="panel-bloqueable">
-                        {{-- Sección de Descuento Refactorizada --}}
-                        <div class="form-group mt-2 mb-3 p-3 border rounded shadow-sm panel-bloqueable" id="contenedor_descuento" 
-                             style="background-color: {{ $ofertasActivas ? '#eef9ff' : '#f8f9fa' }}; 
-                                    border: 1px solid {{ $ofertasActivas ? '#b3e5fc' : '#dee2e6' }}; 
-                                    transition: all 0.3s ease;">
-                            
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <label class="small font-weight-bold {{ $ofertasActivas ? 'text-info' : 'text-primary' }} mb-0">
-                                    <i class="fa fa-tag"></i> Descuento Factura
-                                </label>
-                                
-                                @if($ofertasActivas)
-                                    <span class="badge badge-info shadow-sm" style="font-size: 0.7rem; letter-spacing: 0.5px;">
-                                        <i class="fa fa-star"></i> PROMO: {{ strtoupper($motivoOferta) }}
-                                    </span>
-                                @else
-                                    <span class="badge badge-light text-muted border" style="font-size: 0.65rem;">
-                                        Modo Estándar
-                                    </span>
-                                @endif
-                            </div>
+                    </div>
 
-                            {{-- Select con borde tematizado --}}
-                            <select id="porcentaje_descuento" name="porcentaje_descuento" 
-                                    class="form-control form-control-sm {{ $ofertasActivas ? 'border-info' : 'border-primary' }}" 
-                                    style="font-weight: bold; height: 35px;"
-                                    {{ $ofertasActivas ? '' : 'disabled' }}>
-                                <option value="0">Sin descuento (0%)</option>
-                                @foreach($descuentos as $desc)
-                                    <option value="{{ $desc }}">{{ $desc }}% de descuento</option>
-                                @endforeach
-                            </select>
-
-                            {{-- Nota informativa sobria --}}
-                            <div class="mt-2 d-flex align-items-center">
-                                <i class="fa fa-info-circle mr-1 {{ $ofertasActivas ? 'text-info' : 'text-muted' }}" style="font-size: 0.8rem;"></i>
-                                <small id="info-descuento" class="text-muted d-block" style="font-size: 0.7rem; line-height: 1.2;">
-                                    @if($ofertasActivas)
-                                        Esta promoción permite aplicar descuentos a cualquier método de pago.
-                                    @else
-                                        Descuento restringido: Solo se activa con pagos en divisas (Dólares/Zelle).
-                                    @endif
-                                </small>
-                            </div>
-                        </div>
+                    {{-- MÉTODOS DE PAGO --}}
+                    <div class="panel-bloqueable">
                         <div class="row">
-                            <div class="col-md-6 col-6">
+                            <div class="col-md-6">
                                 <div class="form-group">
                                     <label class="small font-weight-bold">Efectivo $</label>
                                     <input type="number" step="0.01" name="pago_usd_efectivo" class="form-control monto-pago" value="0">
                                 </div>
                             </div>
-                            <div class="col-md-6 col-6">
+                            <div class="col-md-6">
                                 <div class="form-group">
                                     <label class="small font-weight-bold">Efectivo Bs</label>
                                     <input type="number" step="0.01" name="pago_bs_efectivo" class="form-control monto-pago" value="0">
                                 </div>
                             </div>
-                        </div>
-
-                        {{-- PUNTO 2: Zelle y Botones de Referencia --}}
-                        {{-- Zelle: Con referencia --}}
-                        <div class="form-group">
-                            <label class="small font-weight-bold">Zelle ($)</label>
-                            <div class="input-group">
-                                <input type="number" step="0.01" name="pago_zelle_usd" class="form-control monto-pago" value="0">
-                                <div class="input-group-append">
-                                    <button class="btn btn-warning" type="button" onclick="solicitarReferencia('pago_zelle_usd')">
-                                        <i class="fa fa-key"></i>
-                                    </button>
+                            <div class="col-md-6">
+                                <div class="form-group">
+                                    <label class="small font-weight-bold">Zelle ($)</label>
+                                    <div class="input-group">
+                                        <input type="number" step="0.01" name="pago_zelle_usd" class="form-control monto-pago" value="0">
+                                        <div class="input-group-append">
+                                            <button class="btn btn-warning" type="button" onclick="solicitarReferencia('pago_zelle_usd')">
+                                                <i class="fa fa-key"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <input type="hidden" name="referencia_zelle" id="referencia_zelle">
                                 </div>
                             </div>
-                            <input type="hidden" name="referencia_zelle" id="referencia_zelle">
-                        </div>
-
-                        {{-- Punto / Biopago: Sin referencia --}}
-                        <div class="form-group">
-                            <label class="small font-weight-bold">Punto / Biopago (Bs)</label>
-                            <div class="input-group">   
-                                <input type="number" step="0.01" name="pago_punto_bs" class="form-control monto-pago" value="0">
-                                <div class="input-group-append">
-                                    <span class="input-group-text bg-primary text-white"><i class="fa fa-credit-card"></i></span>
+                            <div class="col-md-6">
+                                <div class="form-group">
+                                    <label class="small font-weight-bold">Punto / Biopago (Bs)</label>
+                                    <div class="input-group">
+                                        <input type="number" step="0.01" name="pago_punto_bs" class="form-control monto-pago" value="0">
+                                        <div class="input-group-append">
+                                            <span class="input-group-text bg-primary text-white"><i class="fa fa-credit-card"></i></span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="form-group">
+                                    <label class="small font-weight-bold">Pago Móvil / Transf. (Bs)</label>
+                                    <div class="input-group">
+                                        <input type="number" step="0.01" name="pago_pagomovil_bs" class="form-control monto-pago" value="0">
+                                        <div class="input-group-append">
+                                            <button class="btn btn-info" type="button" onclick="solicitarReferencia('pago_pagomovil_bs')">
+                                                <i class="fa fa-university"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <input type="hidden" name="referencia_pagomovil" id="referencia_pagomovil">
                                 </div>
                             </div>
                         </div>
+                    </div>
 
-
-                        {{-- Pago Móvil / Transf: Con referencia --}}
-                        <div class="form-group">
-                            <label class="small font-weight-bold">Pago Móvil / Transf. (Bs)</label>
-                            <div class="input-group">
-                                <input type="number" step="0.01" name="pago_pagomovil_bs" class="form-control monto-pago" value="0">
-                                <div class="input-group-append">
-                                    <button class="btn btn-info" type="button" onclick="solicitarReferencia('pago_pagomovil_bs')">
-                                        <i class="fa fa-university"></i>
-                                    </button>
-                                </div>
+                    {{-- RESTA / EXCEDENTE --}}
+                    <div class="alert alert-secondary mb-2 p-2">
+                        <div class="d-flex justify-content-between">
+                            <div class="text-center">
+                                <small class="d-block text-muted">Resta $</small>
+                                <strong id="display_restante_usd" class="text-danger">$ 0.00</strong>
                             </div>
-                            <input type="hidden" name="referencia_pagomovil" id="referencia_pagomovil">
-                        </div>
-                        </div>
-                        <div class="alert alert-secondary mb-2 p-2">
-                            <div class="d-flex justify-content-between">
-                                <div class="text-center">
-                                    <small class="d-block text-muted">Resta $</small>
-                                    <strong id="display_restante_usd" class="text-danger">$ 0.00</strong>
-                                </div>
-                                <div class="text-center">
-                                    <small class="d-block text-muted">Resta Bs</small>
-                                    <strong id="display_restante_bs" class="text-danger">0.00 Bs</strong>
-                                </div>
-                            </div>
-                            <div id="contenedor_excedente" class="text-center mt-1" style="display:none; border-top: 1px solid #ccc; pt-1">
-                                <small class="text-muted">Excedente:</small>
-                                <strong id="display_excedente_usd" class="text-success">$ 0.00</strong>
+                            <div class="text-center">
+                                <small class="d-block text-muted">Resta Bs</small>
+                                <strong id="display_restante_bs" class="text-danger">0.00 Bs</strong>
                             </div>
                         </div>
-
-                        {{-- PUNTO 2: Sección de Abono Dinámica --}}
-                        <div id="seccion_abono_excedente" class="form-group mt-3 p-3 bg-light rounded border" style="display: none;">
-                            <div class="custom-control custom-checkbox">
-                                <input type="checkbox" class="custom-control-input" id="pago_excedente_abono" name="pago_excedente_abono">
-                                <label class="custom-control-label font-weight-bold text-info" for="pago_excedente_abono">
-                                    <i class="fa fa-hand-holding-usd"></i> ¿Registrar el excedente a favor del cliente?
-                                </label>
-                            </div>
-                            <small class="form-text text-muted">
-                                El excedente de $<span id="monto_a_abonar">0.00</span> <span id="destino_excedente"></span>
-                            </small>
+                        <div id="contenedor_excedente" class="text-center mt-1" style="display:none; border-top: 1px solid #ccc;">
+                            <small class="text-muted">Excedente:</small>
+                            <strong id="display_excedente_usd" class="text-success">$ 0.00</strong>
                         </div>
+                    </div>
 
-                        <div class="toggle-flip mt-2">
+                    {{-- ABONO --}}
+                    <div id="seccion_abono_excedente" class="form-group mt-3 p-3 bg-light rounded border" style="display: none;">
+                        <div class="custom-control custom-checkbox">
+                            <input type="checkbox" class="custom-control-input" id="pago_excedente_abono" name="pago_excedente_abono">
+                            <label class="custom-control-label font-weight-bold text-info" for="pago_excedente_abono">
+                                <i class="fa fa-hand-holding-usd"></i> ¿Registrar el excedente a favor del cliente?
+                            </label>
+                        </div>
+                        <small class="form-text text-muted">
+                            El excedente de $<span id="monto_a_abonar">0.00</span> <span id="destino_excedente"></span>
+                        </small>
+                    </div>
+
+                    {{-- CRÉDITO --}}
+                    <div class="toggle-flip mt-2">
+                        <label>
+                            <input type="checkbox" id="switchCredito" name="es_credito">
+                            <span class="flip-indictor" data-toggle-on="CRÉDITO" data-toggle-off="CONTADO">A Crédito</span>
+                        </label>
+                    </div>
+                    <div id="seccion_credito" style="display: none;" class="mt-2 p-2 border border-danger rounded text-center">
+                        <input type="hidden" name="monto_credito_usd" id="monto_credito_usd" value="0">
+                        <span class="badge badge-danger">Monto a Crédito: $<span id="label_monto_credito">0.00</span></span>
+                        <small id="error_limite" class="text-danger d-block mt-1" style="display:none;"></small>
+                    </div>
+
+                    {{-- PRESUPUESTO --}}
+                    <div class="form-group mt-3 p-2 bg-light border rounded text-center">
+                        <div class="toggle-flip">
                             <label>
-                                <input type="checkbox" id="switchCredito" name="es_credito">
-                                <span class="flip-indictor" data-toggle-on="CRÉDITO" data-toggle-off="CONTADO">A Crédito</span>
+                                <input type="checkbox" id="switchPresupuesto" name="es_presupuesto" value="1">
+                                <span class="flip-indictor" data-toggle-on="PRESUPUESTO" data-toggle-off="VENTA">Modo</span>
                             </label>
                         </div>
-                        
-                        <div id="seccion_credito" style="display: none;" class="mt-2 p-2 border border-danger rounded text-center">
-                            <input type="hidden" name="monto_credito_usd" id="monto_credito_usd" value="0">
-                            <span class="badge badge-danger">Monto a Crédito: $<span id="label_monto_credito">0.00</span></span>
-                            <small id="error_limite" class="text-danger d-block mt-1" style="display:none;"></small>
-                        </div>
-                        <!-- NUEVO CAMPO: OBSERVACIÓN / NOTA -->
-                        <div class="form-group mt-3">
-                            <label for="observacion" class="font-weight-bold text-muted mb-1">
-                                <i class="fa fa-commenting-o"></i> Observación / Notas de la venta:
-                            </label>
-                            <textarea 
-                                name="observacion" 
-                                id="observacion" 
-                                rows="2" 
-                                class="form-control" 
-                                placeholder="Ej: Incluye 2 productos no registrados, nota de entrega, etc. (Opcional)"
-                            ></textarea>
-                        </div>
-                        <button type="submit" class="btn btn-success btn-block btn-lg mt-3 shadow" id="btn-finalizar" disabled>
+                        <small class="form-text text-muted mt-1" style="font-size: 0.75rem;">
+                            Activa para emitir cotización (sin afectar caja ni inventario).
+                        </small>
+                    </div>
+
+                    {{-- OBSERVACIÓN --}}
+                    <div class="form-group mt-3">
+                        <label for="observacion" class="font-weight-bold text-muted mb-1">
+                            <i class="fa fa-commenting-o"></i> Observación / Notas de la venta:
+                        </label>
+                        <textarea name="observacion" id="observacion" rows="2" class="form-control"
+                            placeholder="Ej: Incluye 2 productos no registrados, nota de entrega, etc. (Opcional)"></textarea>
+                    </div>
+
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <small class="text-muted"><kbd>Enter</kbd> siguiente · <kbd>Ctrl+Enter</kbd> finalizar · <kbd>Esc</kbd> cerrar</small>
+                    <div>
+                        <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancelar</button>
+                        <button type="submit" class="btn btn-success btn-lg" id="btn-finalizar" disabled>
                             <i class="fa fa-check-circle"></i> FINALIZAR VENTA
                         </button>
                     </div>
                 </div>
             </div>
         </div>
+    </div>
+    <div class="barra-totales" id="barraTotales">
+        <div class="d-flex flex-wrap align-items-center justify-content-between">
+            <div class="atajos-pos d-none d-lg-flex flex-wrap" style="width: 100%; gap: 12px; margin-bottom: 6px; font-size: .78rem; color: #adb5bd;">
+                <span><kbd>F1</kbd> Cliente</span>
+                <span><kbd>F2</kbd> Escáner</span>
+                <span><kbd>F4</kbd> Buscar</span>
+                <span><kbd>F6</kbd> Descuento</span>
+                <span><kbd>F8</kbd> Crédito</span>
+                <span><kbd>F9</kbd> Presupuesto</span>
+                <span><kbd>F12</kbd> Cobrar</span>
+                <span><kbd>↑↓</kbd> Mover</span>
+                <span><kbd>Supr</kbd> Quitar</span>
+            </div>
+            <div class="bt-item">
+                <small>ÍTEMS</small>
+                <div class="bt-total" id="bt_items">0</div>
+            </div>
+            <div class="bt-item">
+                <small>TOTAL USD</small>
+                <div class="bt-total text-success" id="bt_usd">0.00</div>
+            </div>
+            <div class="bt-item">
+                <small>TOTAL BS</small>
+                <div class="bt-total text-warning" id="bt_bs">0.00 Bs</div>
+            </div>
+            <button type="button" class="btn btn-success btn-lg" id="btnIrCobro">
+                <i class="fa fa-money"></i> Ir a cobro
+            </button>
+        </div>
+    </div>
     </form>
     @endif
 </main>
@@ -505,6 +584,27 @@
     </div>
 </div>
 
+
+<!-- ESCANER DE LA CAMARA -->
+<div class="modal fade" id="modalCamara" tabindex="-1" role="dialog" data-backdrop="static">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content">
+            <div class="modal-header bg-success text-white py-2">
+                <h6 class="modal-title"><i class="fa fa-camera"></i> Escáner con cámara</h6>
+                <button type="button" class="close text-white" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <div class="modal-body p-2 text-center">
+                <div id="lector_camara" style="width: 100%; min-height: 240px; background: #000;"></div>
+                <p id="camaraMsg" class="small text-muted mt-2 mb-0">
+                    Acerca el código de barras a unos 15-30 cm, con buena luz. Se pueden escanear varios productos seguidos.
+                </p>
+            </div>
+            <div class="modal-footer py-1">
+                <button type="button" class="btn btn-secondary btn-sm" data-dismiss="modal">Cerrar</button>
+            </div>
+        </div>
+    </div>
+</div>
 {{-- PUNTO 3: Registro Rápido (Campos estrictos) --}}
 <div class="modal fade" id="modalClienteRapido" role="dialog" aria-modal="true">
     <div class="modal-dialog modal-dialog-centered" role="document">
@@ -585,6 +685,7 @@
 @endsection
 
 @section('scripts')
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script>
 $(document).ready(function() {
     'use strict';
@@ -593,129 +694,483 @@ $(document).ready(function() {
     let detalleVentas = [];
     window.subtotalSinDescuento = 0; // Subtotal antes de descuento GLOBAL de factura
     window.subtotalSinDescuentoBs = 0;
-
+    $(document).on('focus', '.change-cant', function () { this.select(); });
     // ==========================================================
     // 1. CONFIGURACIÓN ÚNICA DE SELECT2 (Buscador de Insumos)
     // ==========================================================
-    function formatRepo(repo) {
-        if (repo.loading || !repo.id) return repo.text;
-        
-        let ds = repo.element ? repo.element.dataset : {};
-        let precioBCV = parseFloat(ds.bcv) || 0;
-        let precioBS = parseFloat(ds.bs) || 0;
-        let stock = parseInt(ds.stock) || 0;
-        let enOferta = ds.enOferta === "1" || ds.enOferta === 1;
-        let precioOferta = parseFloat(ds.precioOferta) || 0;
-        let porcentajeDescuento = parseFloat(ds.porcentajeDescuento) || 0;
+    function esc(s) {
+        return $('<div>').text(s == null ? '' : s).html();
+    }
 
-        let preciosHtml = (enOferta && porcentajeDescuento > 0) ? `
+    function formatRepo(repo) {
+        if (repo.loading) return repo.text;
+        if (!repo.id) return repo.text;
+
+        let precioBCV = parseFloat(repo.bcv) || 0;
+        let precioBS = parseFloat(repo.bs) || 0;
+        let stock = parseInt(repo.stock) || 0;
+        let enOferta = parseInt(repo.en_oferta) === 1;
+        let precioOferta = parseFloat(repo.precio_oferta) || 0;
+        let pctDesc = parseFloat(repo.porcentaje_descuento) || 0;
+
+        let preciosHtml = (enOferta && pctDesc > 0) ? `
             <span class='badge badge-success'>BCV: <del>$${precioBCV.toFixed(2)}</del> <strong>$${precioOferta.toFixed(2)}</strong></span>
-            <span class='badge badge-warning text-dark'><i class="fa fa-tag"></i> -${porcentajeDescuento}%</span>
+            <span class='badge badge-warning text-dark'><i class="fa fa-tag"></i> -${pctDesc}%</span>
             <span class='badge badge-primary'>BS: ${(precioOferta * TASA).toFixed(2)} Bs</span>
         ` : `
             <span class='badge badge-success'>BCV: $${precioBCV.toFixed(2)}</span>
             <span class='badge badge-primary'>BS: ${precioBS.toFixed(2)} Bs</span>
         `;
 
-        let $container = $(`
-            <div class='select2-result-repository clearfix' style='${stock <= 0 ? "opacity: 0.6;" : ""}'>
-                <div class='select2-result-repository__meta'>
-                    <div class='d-flex justify-content-between'>
-                        <span class='select2-result-repository__title font-weight-bold text-dark'></span>
-                        <small class='text-muted'>${ds.serial || ''}</small>
-                    </div>
-                    <div class='select2-result-repository__description text-muted small mb-1'></div>
-                    <div class='d-flex flex-wrap' style='gap: 5px;'>
-                        ${preciosHtml}
-                        <span class='badge ${stock > 0 ? 'badge-dark' : 'badge-danger'}'>📦 Stock: ${stock}</span>
-                    </div>
+        return $(`
+            <div class='select2-result-repository clearfix'>
+                <div class='d-flex justify-content-between'>
+                    <span class='font-weight-bold text-dark'>${esc(repo.text)}</span>
+                    <small class='text-muted'>${esc(repo.serial)}</small>
+                </div>
+                <div class='text-muted small mb-1'>${esc(repo.descripcion || 'Sin descripción')}</div>
+                <div class='d-flex flex-wrap' style='gap: 5px;'>
+                    ${preciosHtml}
+                    <span class='badge ${stock > 0 ? 'badge-dark' : 'badge-danger'}'>📦 Stock: ${stock}</span>
                 </div>
             </div>
         `);
-
-        $container.find(".select2-result-repository__title").text(repo.text);
-        $container.find(".select2-result-repository__description").text(ds.descripcion || 'Sin descripción');
-        return $container;
     }
 
-    function matchCustom(params, data) {
-        if ($.trim(params.term) === '') return data;
-        if (!data.element) return null;
-
-        let term = params.term.toLowerCase();
-        let ds = data.element.dataset;
-        let texto = (ds.producto || data.text).toLowerCase();
-        let desc = (ds.descripcion || '').toLowerCase();
-        let serial = (ds.serial || '').toLowerCase();
-
-        return (texto.includes(term) || desc.includes(term) || serial.includes(term)) ? data : null;
-    }
-
-    // Inicialización ÚNICA
     if ($('#buscador_insumos').hasClass("select2-hidden-accessible")) {
         $('#buscador_insumos').select2('destroy');
     }
 
     $('#buscador_insumos').select2({
         theme: 'bootstrap4',
+        width: '100%',
+        placeholder: 'Buscar por producto, descripción o serial...',
+        minimumInputLength: 1,
+        language: {
+            inputTooShort: () => 'Escribe para buscar...',
+            searching: () => 'Buscando...',
+            noResults: () => 'Sin resultados',
+            errorLoading: () => 'No se pudo cargar la búsqueda'
+        },
+        ajax: {
+            url: "{{ route('ventas.buscar_insumos') }}",
+            dataType: 'json',
+            delay: 250,
+            data: params => ({ q: params.term }),
+            processResults: data => ({ results: data.results })
+        },
         templateResult: formatRepo,
         templateSelection: repo => repo.text,
-        matcher: matchCustom,
-        width: '100%',
         escapeMarkup: m => m
     });
 
     // ==========================================================
     // 2. AGREGAR PRODUCTO AL CARRITO (Con lógica de Promoción)
     // ==========================================================
-    $('#buscador_insumos').on('select2:select', function(e) {
-        let ds = e.params.data.element.dataset;
-        let id = $(this).val();
-        
+    function agregarAlCarrito(ds, cantidad) {
+        cantidad = parseInt(cantidad) || 1;
+        let id = String(ds.id);
         let stock = parseInt(ds.stock) || 0;
+
         if (stock <= 0) {
             Swal.fire('Sin Stock', 'No hay existencias de este producto', 'error');
-            $(this).val(null).trigger('change');
-            return;
+            return false;
         }
 
-        let producto = ds.producto || e.params.data.text.trim();
+        let producto = ds.producto || ds.text;
         let descripcion = ds.descripcion || '';
         let precioBaseBcv = parseFloat(ds.bcv) || 0;
-        let enOferta = ds.enOferta === "1" || ds.enOferta === 1;
-        let precioOferta = parseFloat(ds.precioOferta) || 0;
-        let porcentajeDescuento = parseFloat(ds.porcentajeDescuento) || 0;
-        let promocionReglaId = ds.promocionId ? parseInt(ds.promocionId) : null;
-        
-        // PRECIO BCV: Usa oferta si está activa, si no el base
+        let enOferta = parseInt(ds.en_oferta) === 1;
+        let precioOferta = parseFloat(ds.precio_oferta) || 0;
+        let porcentajeDescuento = parseFloat(ds.porcentaje_descuento) || 0;
+        let promocionReglaId = ds.promocion_regla_id ? parseInt(ds.promocion_regla_id) : null;
+
         let precio_bcv = (enOferta && precioOferta > 0) ? precioOferta : precioBaseBcv;
-        // PRECIO BS: Se recalcula SIEMPRE a partir del precio_bcv final * TASA para mantener coherencia
         let precio_bs = precio_bcv * TASA;
 
         let existe = detalleVentas.find(item => item.id === id);
         if (existe) {
-            if (existe.cantidad + 1 > stock) {
-                Swal.fire('Límite de Stock', 'No puedes agregar más de lo disponible', 'warning');
-                $(this).val(null).trigger('change');
-                return;
+            if (existe.cantidad + cantidad > stock) {
+                Swal.fire('Límite de Stock', 'No puedes agregar más de lo disponible (' + stock + ')', 'warning');
+                return false;
             }
-            existe.cantidad++;
+            existe.cantidad += cantidad;
         } else {
-            detalleVentas.push({ 
-                id, 
-                producto, 
-                descripcion, 
-                precio_bcv, 
-                precio_bs, 
-                cantidad: 1, 
-                stock,
+            if (cantidad > stock) {
+                Swal.fire('Límite de Stock', 'Solo hay ' + stock + ' disponibles', 'warning');
+                return false;
+            }
+            detalleVentas.push({
+                id, producto, descripcion, precio_bcv, precio_bs,
+                cantidad: cantidad, stock,
                 promocion_regla_id: promocionReglaId,
                 porcentaje_descuento_aplicado: enOferta ? porcentajeDescuento : 0
             });
         }
 
-        $(this).val(null).trigger('change');
         renderTabla();
+        return true;
+    }
+
+    function enfocarCaptura() {
+        setTimeout(function () { $('#captura_codigo').trigger('focus').select(); }, 60);
+    }
+
+    function abrirBuscador() {
+        $('#buscador_insumos').select2('open');
+        setTimeout(function () {
+            $('.select2-search__field').trigger('focus');
+        }, 60);
+    }
+
+    $('#buscador_insumos').on('select2:select', function(e) {
+        agregarAlCarrito(e.params.data, 1);
+        $(this).val(null).trigger('change');
+        enfocarCaptura();
+    });
+
+    function inputBusquedaInsumos() {
+        let s2 = $('#buscador_insumos').data('select2');
+        if (!s2 || !s2.$dropdown) return $();
+        return s2.$dropdown.find('input.select2-search__field');
+    }
+    // Al abrir el select2, llevar el cursor al campo de búsqueda
+    $('#buscador_insumos').on('select2:open', function () {
+        setTimeout(function () {
+            let $input = inputBusquedaInsumos();
+            if ($input.length) {
+                $input.trigger('focus');
+            }
+        }, 120);
+        setTimeout(function () {
+            let a = document.activeElement;
+            console.log('foco en:', a.tagName, a.className, a.id);
+        }, 200);
+    }); 
+    //guardian de teclado
+    $(document).on('keydown', function (e) {
+        let s2 = $('#buscador_insumos').data('select2');
+        if (!s2 || !s2.$dropdown) return;
+
+        let $contenedor = $('#buscador_insumos').next('.select2-container');
+        if (!$contenedor.hasClass('select2-container--open')) return;
+
+        let $input = s2.$dropdown.find('input.select2-search__field');
+        if (!$input.length) return;
+
+        // Si el navegador ya está escribiendo en el input, no interferir
+        if (document.activeElement === $input[0]) return;
+
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (/^F\d+$/.test(e.key)) return;
+
+        if (e.key === 'Backspace') {
+            e.preventDefault();
+            let v = $input.val();
+            $input.val(v.slice(0, -1)).trigger('input');
+            return;
+        }
+
+        if (e.key === 'Enter') {
+            let $hl = s2.$dropdown.find('.select2-results__option--highlighted');
+            if ($hl.length) {
+                e.preventDefault();
+                $hl.trigger('mouseup');
+            }
+            return;
+        }
+
+        if (e.key.length === 1) {
+            e.preventDefault();
+            $input.val($input.val() + e.key).trigger('input');
+        }
+    });
+    // Enter, Espacio o flecha abajo abren el buscador cuando tiene el foco
+    $(document).on('keydown', '.select2-selection--single', function (e) {
+        let $contenedor = $(this).closest('.select2-container');
+        let esInsumos = $contenedor.prev('select').attr('id') === 'buscador_insumos';
+        if (!esInsumos) return;
+
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            $('#buscador_insumos').select2('open');
+        }
+    });
+
+
+
+    let capturando = false;
+
+    function toastCaptura(icon, title) {
+        Swal.fire({ toast: true, position: 'top-end', icon: icon, title: title,
+                    showConfirmButton: false, timer: 1800 });
+    }
+
+    function pitido() {
+        try {
+            let ctx = new (window.AudioContext || window.webkitAudioContext)();
+            let osc = ctx.createOscillator();
+            osc.frequency.value = 1000;
+            osc.connect(ctx.destination);
+            osc.start();
+            setTimeout(function () { osc.stop(); ctx.close(); }, 120);
+        } catch (e) {}
+    }
+
+    function procesarCodigo(raw, desdeCamara) {
+        raw = (raw || '').trim();
+        if (!raw || capturando) return;
+
+        let cantidad = 1;
+        let term = raw;
+        let m = raw.match(/^(\d+)\s*\*\s*(.+)$/);
+        if (m) {
+            cantidad = parseInt(m[1]);
+            term = m[2].trim();
+        }
+
+        capturando = true;
+        let $campo = $('#captura_codigo');
+
+        $.getJSON("{{ route('ventas.buscar_insumos') }}", { q: term })
+            .done(function(resp) {
+                let lista = resp.results || [];
+                let exacto = lista.find(r => (r.serial || '').toLowerCase() === term.toLowerCase());
+                let elegido = exacto || (lista.length === 1 ? lista[0] : null);
+
+                if (elegido) {
+                    if (agregarAlCarrito(elegido, cantidad)) {
+                        $campo.val('');
+                        pitido();
+                        toastCaptura('success', (elegido.producto || elegido.text) + ' ×' + cantidad);
+                    }
+                    if (!desdeCamara) enfocarCaptura();
+                } else if (lista.length > 1 && !desdeCamara) {
+                    $campo.val('');
+                    $('#buscador_insumos').select2('open');
+                    $('.select2-search__field').val(term).trigger('input');
+                } else if (lista.length > 1) {
+                    toastCaptura('warning', 'Código ambiguo: ' + term);
+                } else {
+                    toastCaptura('error', 'No encontrado: ' + term);
+                    if (!desdeCamara) $campo.select();
+                }
+            })
+            .fail(function() {
+                toastCaptura('error', 'Error al consultar el producto');
+            })
+            .always(function() {
+                capturando = false;
+            });
+    }
+
+    $('#captura_codigo').on('keydown', function(e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        procesarCodigo($(this).val(), false);
+    });
+
+    // ---------- CÁMARA ----------
+    let lectorCamara = null;
+    let ultimoCodigo = '';
+    let ultimoTiempo = 0;
+
+    $('#btnAbrirCamara').on('click', function() {
+        if (!window.isSecureContext) {
+            Swal.fire('Cámara no disponible',
+                'La cámara requiere HTTPS (o localhost). Abre el sistema con una dirección segura.', 'warning');
+            return;
+        }
+        if (typeof Html5Qrcode === 'undefined') {
+            Swal.fire('Librería no cargada', 'No se pudo cargar el lector de la cámara.', 'error');
+            return;
+        }
+        $('#modalCamara').modal('show');
+    });
+
+    $('#modalCamara').on('shown.bs.modal', function() {
+        $('#camaraMsg').removeClass('text-danger').addClass('text-muted');
+
+        Html5Qrcode.getCameras().then(function(camaras) {
+            if (!camaras || !camaras.length) {
+                $('#camaraMsg').removeClass('text-muted').addClass('text-danger')
+                    .text('No se detectó ninguna cámara.');
+                return;
+            }
+
+            lectorCamara = new Html5Qrcode('lector_camara', {
+                formatsToSupport: [
+                    Html5QrcodeSupportedFormats.CODE_128,
+                    Html5QrcodeSupportedFormats.CODE_39,
+                    Html5QrcodeSupportedFormats.EAN_13,
+                    Html5QrcodeSupportedFormats.EAN_8,
+                    Html5QrcodeSupportedFormats.UPC_A,
+                    Html5QrcodeSupportedFormats.QR_CODE
+                ]
+            });
+
+            return lectorCamara.start(
+                camaras[camaras.length - 1].id,
+                { fps: 10, qrbox: { width: 320, height: 140 } },
+                function(texto) {
+                    // Evita leer el mismo código varias veces seguidas
+                    let ahora = Date.now();
+                    if (texto === ultimoCodigo && ahora - ultimoTiempo < 2500) return;
+                    ultimoCodigo = texto;
+                    ultimoTiempo = ahora;
+                    procesarCodigo(texto, true);
+                },
+                function() {}
+            );
+        }).catch(function(err) {
+            $('#camaraMsg').removeClass('text-muted').addClass('text-danger')
+                .text('No se pudo abrir la cámara. Revisa el permiso del navegador. (' + err + ')');
+        });
+    });
+
+    $('#modalCamara').on('hidden.bs.modal', function() {
+        if (lectorCamara) {
+            let l = lectorCamara;
+            lectorCamara = null;
+            l.stop().then(function() { l.clear(); }).catch(function() {});
+        }
+        ultimoCodigo = '';
+    });
+
+    $('#captura_codigo').on('keydown', function(e) {
+        if (e.key !== 'Enter') return;
+
+        // Evita que el Enter envíe el formulario de venta
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (capturando) return;
+
+        let raw = $(this).val().trim();
+        if (!raw) return;
+
+        // Soporta "3*SERIAL" para indicar cantidad
+        let cantidad = 1;
+        let term = raw;
+        let m = raw.match(/^(\d+)\s*\*\s*(.+)$/);
+        if (m) {
+            cantidad = parseInt(m[1]);
+            term = m[2].trim();
+        }
+
+        capturando = true;
+        let $campo = $(this);
+
+        $.getJSON("{{ route('ventas.buscar_insumos') }}", { q: term })
+            .done(function(resp) {
+                let lista = resp.results || [];
+                let exacto = lista.find(r => (r.serial || '').toLowerCase() === term.toLowerCase());
+                let elegido = exacto || (lista.length === 1 ? lista[0] : null);
+
+                if (elegido) {
+                    if (agregarAlCarrito(elegido, cantidad)) {
+                        $campo.val('');
+                        toastCaptura('success', (elegido.producto || elegido.text) + ' ×' + cantidad);
+                    }
+                    enfocarCaptura();
+                } else if (lista.length > 1) {
+                    // Varios resultados: abrir el buscador con el texto ya escrito
+                    $campo.val('');
+                    $('#buscador_insumos').select2('open');
+                    $('.select2-search__field').val(term).trigger('input');
+                } else {
+                    toastCaptura('error', 'No encontrado: ' + term);
+                    $campo.select();
+                }
+            })
+            .fail(function() {
+                toastCaptura('error', 'Error al consultar el producto');
+            })
+            .always(function() {
+                capturando = false;
+            });
+    });
+
+    // Foco inicial y al cerrar cualquier modal
+    enfocarCaptura();
+    $(document).on('hidden.bs.modal', '.modal', function () {
+        enfocarCaptura();
+    });
+
+    $('#modalCobro').on('shown.bs.modal', function () {
+        $('.monto-pago:first').trigger('focus').select();
+    });
+
+    $(document).on('keydown', '#modalCobro .monto-pago', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        let $campos = $('#modalCobro .monto-pago');
+        let idx = $campos.index(this);
+        if (idx < $campos.length - 1) {
+            $campos.eq(idx + 1).trigger('focus').select();
+        } else {
+            $('#btn-finalizar').trigger('focus');
+        }
+    });
+
+    $(document).on('keydown', function (e) {
+        // Ctrl+Enter finaliza el cobro desde cualquier campo del modal
+        if (e.ctrlKey && e.key === 'Enter') {
+            if ($('#modalCobro').hasClass('show') && !$('#btn-finalizar').prop('disabled')) {
+                e.preventDefault();
+                $('#btn-finalizar').trigger('click');
+            }
+            return;
+        }
+
+        // Flechas y Supr en el campo de captura para mover el carrito
+        if ($(e.target).is('#captura_codigo')) {
+            if (e.key === 'ArrowDown') { e.preventDefault(); moverSeleccion(1); return; }
+            if (e.key === 'ArrowUp')   { e.preventDefault(); moverSeleccion(-1); return; }
+            if (e.key === 'Delete')    { e.preventDefault(); eliminarSeleccion(); return; }
+        }
+
+        switch (e.key) {
+            case 'F1':
+                e.preventDefault();
+                $('#id_cliente').select2('open');
+                setTimeout(function () { $('.select2-search__field').trigger('focus'); }, 60);
+                break;
+            case 'F2':
+                e.preventDefault();
+                enfocarCaptura();
+                break;
+            case 'F3':
+            case 'F4':
+                e.preventDefault();
+                abrirBuscador();
+                break;
+            case 'F6':
+                e.preventDefault();
+                if (!$('#porcentaje_descuento').prop('disabled')) {
+                    $('#porcentaje_descuento').trigger('focus');
+                } else {
+                    toastCaptura('info', 'Descuento no habilitado');
+                }
+                break;
+            case 'F8':
+                e.preventDefault();
+                $('#switchCredito').trigger('click');
+                break;
+            case 'F9':
+                e.preventDefault();
+                $('#switchPresupuesto').trigger('click');
+                break;
+            case 'F12':
+                e.preventDefault();
+                if ($('#modalCobro').hasClass('show')) {
+                    if (!$('#btn-finalizar').prop('disabled')) $('#btn-finalizar').trigger('click');
+                } else {
+                    $('#btnIrCobro').trigger('click');
+                }
+                break;
+        }
     });
 
     // ==========================================================
@@ -735,7 +1190,7 @@ $(document).ready(function() {
                 ? `<span class="badge badge-warning" style="font-size: 9px;"><i class="fa fa-tag"></i> Promo -${item.porcentaje_descuento_aplicado}%</span>` 
                 : '';
 
-            html += `<tr>
+            html += `<tr class="fila-venta" data-index="${index}">
                 <td data-label="Producto">
                     <strong>${item.producto}</strong> ${badgePromo}
                     ${descHtml}
@@ -765,8 +1220,36 @@ $(document).ready(function() {
         }
         
         $('#tabla-ventas tbody').html(html);
+
+        if (filaSeleccionada >= detalleVentas.length) filaSeleccionada = -1;
+
         actualizarTotales(totalUSD);
     }
+
+    //observador que copia los valores cuando cambian los totales o la tabla.
+    function sincronizarBarra() {
+        $('#bt_usd').text($('#total_final_usd').text());
+        $('#bt_bs').text($('#total_final_bs').text());
+        $('#bt_items').text(detalleVentas.length);
+    }
+
+    ['#total_final_usd', '#total_final_bs', '#tabla-ventas tbody'].forEach(function (sel) {
+        let el = document.querySelector(sel);
+        if (el) {
+            new MutationObserver(sincronizarBarra)
+                .observe(el, { childList: true, characterData: true, subtree: true });
+        }
+    });
+    sincronizarBarra();
+
+    $('#btnIrCobro').on('click', function () {
+        if (detalleVentas.length === 0) {
+            Swal.fire('Carrito Vacío', 'Agrega al menos un producto antes de cobrar.', 'info');
+            return;
+        }
+        $('#modalCobro').modal('show');
+    });
+
 
     // ==========================================================
     // 4. ACTUALIZAR TOTALES (Descuento Global + Promos ya aplicadas)
@@ -991,6 +1474,36 @@ $(document).ready(function() {
     // ==========================================================
     // 6. LISTENERS DE LA TABLA
     // ==========================================================
+    
+    let filaSeleccionada = -1;
+
+    function moverSeleccion(dir) {
+        if (detalleVentas.length === 0) return;
+        filaSeleccionada += dir;
+        if (filaSeleccionada < 0) filaSeleccionada = detalleVentas.length - 1;
+        if (filaSeleccionada >= detalleVentas.length) filaSeleccionada = 0;
+
+        $('tr.fila-venta').removeClass('seleccionada');
+        let $fila = $('tr.fila-venta[data-index="' + filaSeleccionada + '"]');
+        $fila.addClass('seleccionada');
+
+        let cont = document.querySelector('.grid-venta');
+        if (cont && $fila.length) {
+            let top = $fila[0].offsetTop - cont.offsetTop;
+            if (top < cont.scrollTop || top > cont.scrollTop + cont.clientHeight - 40) {
+                cont.scrollTop = top - cont.clientHeight / 2;
+            }
+        }
+    }
+
+    function eliminarSeleccion() {
+        if (filaSeleccionada < 0 || filaSeleccionada >= detalleVentas.length) return;
+        detalleVentas.splice(filaSeleccionada, 1);
+        filaSeleccionada = -1;
+        renderTabla();
+        enfocarCaptura();
+    }
+
     $(document).on('input', '.monto-pago', actualizarCalculoPagos);
 
     $(document).on('click', '.remove-item', function() {
