@@ -94,64 +94,67 @@ public function create()
     if (Gate::denies('operar-caja')) {
         return redirect()->back()->with('error', 'No tienes permiso.');
     }
-    
-   $user = Auth::user();
-   $local = $user->localActual(); // Usamos tu método del modelo User
 
-    $oferta = ConfigOfertas::obtenerActiva($local ? $local->id : null);
-    
-    $ofertasActivas = !is_null($oferta);
-    $motivoOferta = $oferta ? $oferta->motivo : '';
-
-     
-    if (!$local) {
-        return redirect()->route('home')->with('error', 'No tienes un local activo asignado.');
-    }
-
-    // Buscamos la caja abierta del local (Sin tocar sesiones)
-    $caja = Caja::where('id_local', $local->id)
-                ->where('estado', 'abierta')
-                ->first();
+    // ---------------- CAJA ACTIVA (desde la sesión) ----------------
+    // El middleware y el selector dejan aquí la caja elegida.
+    $caja = Caja::where('id', session('id_caja_activa'))
+        ->where('estado', 'abierta')
+        ->first();
 
     if (!$caja) {
-        return redirect()->route('cajas.create')->with('error', 'No hay una caja abierta en este local.');
+        return redirect()->route('cajas.seleccionar')
+            ->with('error', 'Seleccione la caja en la que desea operar.');
     }
 
+    $local = $caja->local;
+
+    if (!$local) {
+        return redirect()->route('home')
+            ->with('error', 'La caja seleccionada no tiene un local válido.');
+    }
+
+    // ---------------- OFERTAS DEL LOCAL ----------------
+    $oferta = ConfigOfertas::obtenerActiva($local->id);
+
+    $ofertasActivas = !is_null($oferta);
+    $motivoOferta   = $oferta ? $oferta->motivo : '';
+
+    // ---------------- TASA BCV ----------------
     $tasa_bcv = bcv_rate('USD');
     if (!$tasa_bcv || $tasa_bcv <= 0) {
         return redirect()->route('home')->with('error', 'Actualizando valor de TASA BCV');
     }
 
-    // --- Obtener el correlativo para la vista ---
+    // ---------------- CORRELATIVO ----------------
     $ultimo = DB::table('ventas_info_adicional')
-            ->where('tipo_documento', 'nota_entrega')
-            ->whereNotNull('correlativo_nota')
-            ->orderBy('id', 'desc')
-            ->first();
+        ->where('tipo_documento', 'nota_entrega')
+        ->whereNotNull('correlativo_nota')
+        ->orderBy('id', 'desc')
+        ->first();
 
     $siguiente = $ultimo ? (intval($ultimo->correlativo_nota) + 1) : 1;
     $correlativo_sugerido = str_pad($siguiente, 7, '0', STR_PAD_LEFT);
 
-    // --- Definir descuentos permitidos ---
+    // ---------------- DESCUENTOS ----------------
     $descuentos = [10, 15, 20, 25, 30, 35, 40, 45, 50];
 
-    
-
+    // ---------------- CLIENTES ----------------
     $clientes = Cliente::where('activo', 'activo')
-    ->withSum(['creditos as saldo_pendiente_total' => function ($q) use ($local) {
-        $q->where('id_local', $local->id)
-          ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado']);
-    }], 'saldo_pendiente')
-    ->get();
-    $categorias = Categoria::orderBy('categoria', 'asc')->get();
+        ->withSum(['creditos as saldo_pendiente_total' => function ($q) use ($local) {
+            $q->where('id_local', $local->id)
+              ->whereIn('estado', ['pendiente', 'vencido', 'revalorizado']);
+        }], 'saldo_pendiente')
+        ->get();
+
+    $categorias   = Categoria::orderBy('categoria', 'asc')->get();
     $modelosVenta = ModeloVenta::orderBy('modelo', 'asc')->get();
 
-    return view('ventas.create', compact( 
-        'clientes', 
-        'local', 
-        'caja', 
-        'tasa_bcv', 
-        'correlativo_sugerido', 
+    return view('ventas.create', compact(
+        'clientes',
+        'local',
+        'caja',
+        'tasa_bcv',
+        'correlativo_sugerido',
         'descuentos',
         'ofertasActivas',
         'motivoOferta',
@@ -211,12 +214,35 @@ public function create()
             return redirect()->back()->withInput()->withErrors(['referencia_pagomovil' => 'La referencia de Pago Móvil es obligatoria al tener un monto asignado.']);
         }
 
-        $user  = Auth::user();
-        $local = $user->localActual();
+        $user = Auth::user();
 
+        // ---------------- CAJA Y LOCAL DESDE LA CAJA ----------------
+        $caja = Caja::where('id', $request->id_caja)
+            ->where('estado', 'abierta')
+            ->first();
+
+        if (!$caja) {
+            return redirect()->back()->withInput()
+                ->with('error', 'La caja indicada no está abierta.');
+        }
+
+        if ((int) $caja->id_local !== (int) session('id_local_activo')) {
+            return redirect()->back()->withInput()
+                ->with('error', 'La caja no coincide con el local activo de la sesión.');
+        }
+
+        $local = $caja->local;
+
+        if (!$local) {
+            return redirect()->back()->withInput()
+                ->with('error', 'La caja seleccionada no tiene un local válido.');
+        }
+
+        // ---------------- TASA BCV ----------------
         $tasa_bcv = bcv_rate('USD');
         if (!$tasa_bcv || $tasa_bcv <= 0) {
-            return redirect()->back()->withInput()->with('error', 'Error crítico: No se pudo obtener la tasa BCV del sistema.');
+            return redirect()->back()->withInput()
+                ->with('error', 'Error crítico: No se pudo obtener la tasa BCV del sistema.');
         }
 
         $pagosRegistrar = [];
@@ -271,9 +297,8 @@ public function create()
 
         DB::beginTransaction();
         try {
-            // [NUEVO] Caja derivada y bloqueada en el servidor (ya no se confía en el id del formulario)
+            // Bloqueo de la caja en el servidor
             $caja = Caja::where('id', $request->id_caja)
-                ->where('id_local', $local->id)
                 ->where('estado', 'abierta')
                 ->lockForUpdate()
                 ->first();
@@ -295,8 +320,6 @@ public function create()
                 throw new \Exception("Inconsistencia financiera. Dinero ingresado/crédito ($" . round($totalAFavor, 2) . ") no cuadra con el valor de venta/excedente ($" . round($totalACobrar, 2) . ").");
             }
 
-            // [NUEVO] Reparto del excedente: efectivo USD, efectivo Bs, punto y pago móvil (solo con referencia).
-            // Zelle queda fuera porque abonos_credito no tiene columna de Zelle.
             $abonoPagos = ['usd' => 0.0, 'bs' => 0.0, 'punto' => 0.0, 'pm' => 0.0];
 
             if ($montoExcedente > 0) {
@@ -370,7 +393,6 @@ public function create()
                 $codigo = 'V-' . uniqid();
             }
 
-            // [CAMBIO] Los pagos de la venta excluyen la parte que va al abono del excedente
             $venta = Venta::create([
                 'codigo_factura'    => $codigo,
                 'id_cliente'        => $request->id_cliente,
@@ -405,10 +427,9 @@ public function create()
                 'monto_descuento_usd'  => $request->descuento_usd ?? 0,
                 'base_imponible_bs'    => $baseImponible,
                 'iva_bs'               => $iva,
-                'aplica_abono'         => $montoExcedente > 0   // [CAMBIO]
+                'aplica_abono'         => $montoExcedente > 0
             ]);
 
-            // Referencias
             if ($request->filled('referencia_zelle')) {
                 $venta->referencias()->create([
                     'metodo'     => 'Zelle',
@@ -418,7 +439,6 @@ public function create()
                 ]);
             }
 
-            // [CAMBIO] Pago móvil: solo la parte que queda en la venta
             $pmVentaBs = round((float) ($request->pago_pagomovil_bs ?? 0) - $abonoPagos['pm'], 2);
             if ($request->filled('referencia_pagomovil') && $pmVentaBs > 0) {
                 $venta->referencias()->create([
@@ -429,7 +449,6 @@ public function create()
                 ]);
             }
 
-            // [NUEVO] Punto: ahora se registra para que el cierre de caja lo vea
             $puntoVentaBs = round((float) ($request->pago_punto_bs ?? 0) - $abonoPagos['punto'], 2);
             if ($puntoVentaBs > 0) {
                 $venta->referencias()->create([
@@ -480,7 +499,6 @@ public function create()
                 }
             }
 
-            // [NUEVO] Excedente: primero a la deuda del local (FIFO), el resto queda como saldo a favor
             if ($montoExcedente > 0) {
                 $cliente  = Cliente::lockForUpdate()->findOrFail($request->id_cliente);
                 $servicio = app(CreditoService::class);
@@ -511,7 +529,6 @@ public function create()
                 }
             }
 
-            // Nuevo Crédito (monto completo en monto_inicial, saldo neto, cruce con anticipo del local)
             if ($montoCredito > 0) {
                 $cliente  = Cliente::lockForUpdate()->findOrFail($request->id_cliente);
                 $servicio = app(CreditoService::class);

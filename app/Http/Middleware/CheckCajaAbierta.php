@@ -5,19 +5,42 @@ namespace App\Http\Middleware;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
-use App\Models\Caja; 
+use App\Models\Caja;
 use Illuminate\Support\Facades\Auth;
 
 class CheckCajaAbierta
 {
-    /**
-     * Handle an incoming request.
-     */
     public function handle(Request $request, Closure $next): Response
     {
         $user = Auth::user();
-        
-        // 1. Obtenemos el local actual del usuario (Admin, Encargado o Vendedor)
+
+        if (!$user) {
+            return redirect()->route('login');
+        }
+
+        // ---------------- ADMIN ----------------
+        // El admin no tiene un local fijo: opera en la caja que elija en sesión.
+        if ($user->role === 'admin') {
+            $idCaja = session('id_caja_activa');
+
+            $caja = $idCaja
+                ? Caja::where('id', $idCaja)->where('estado', 'abierta')->first()
+                : null;
+
+            if (!$caja) {
+                return redirect()->route('cajas.seleccionar')
+                    ->with('error', 'Seleccione la caja en la que desea operar.');
+            }
+
+            session([
+                'id_caja_activa'  => $caja->id,
+                'id_local_activo' => $caja->id_local,
+            ]);
+
+            return $next($request);
+        }
+
+        // ---------------- VENDEDOR / ENCARGADO ----------------
         $local = $user->localActual();
 
         if (!$local) {
@@ -25,22 +48,18 @@ class CheckCajaAbierta
                 ->with('error', 'No tienes un local activo asignado.');
         }
 
-        // 2. CAMBIO CLAVE: Buscamos si el LOCAL tiene una caja abierta
-        // Ya no filtramos por id_user, sino por id_local
         $caja = Caja::where('id_local', $local->id)
-                    ->where('estado', 'abierta')
-                    ->first();
+            ->where('estado', 'abierta')
+            ->first();
 
         if (!$caja) {
-            // Si el local no tiene caja abierta, redirigimos
             return redirect()->route('cajas.create')
                 ->with('error', 'No hay ninguna caja abierta en este local. Debe iniciar jornada.');
         }
 
-        // 3. Guardamos los datos en la sesión para que el VentaController los use fácilmente
         session([
-            'id_caja_activa' => $caja->id,
-            'id_local_activo' => $local->id
+            'id_caja_activa'  => $caja->id,
+            'id_local_activo' => $local->id,
         ]);
 
         return $next($request);

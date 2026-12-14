@@ -32,10 +32,22 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 40px;
+    padding: 20px;
     position: relative;
     box-sizing: border-box;
     background-color: #000;
+    min-width: 0;
+  }
+
+  /* Marco estandarizado: mismo tamaño sin importar la foto */
+  #fbLightboxImg {
+    width: min(100%, 1100px) !important;
+    height: min(calc(100vh - 80px), 750px) !important;
+    max-width: 100% !important;
+    max-height: calc(100vh - 40px) !important;
+    object-fit: contain !important;
+    display: block !important;
+    margin: 0 auto;
   }
   .fb-lightbox-sidebar {
     width: 380px;
@@ -65,9 +77,14 @@
       flex: none !important;
       position: relative !important;
     }
-    .fb-lightbox-img-container img {
-      max-width: 100% !important;
-      max-height: 100% !important;
+    .fb-lightbox-stage {
+      width: 100% !important;
+      height: 100% !important;
+      border-radius: 0;
+    }
+    #fbLightboxImg {
+      width: 100% !important;
+      height: 100% !important;
       object-fit: contain !important;
     }
     .fb-lightbox-sidebar {
@@ -271,7 +288,10 @@
         <i class="fa fa-chevron-left"></i>
       </button>
 
-      <img id="fbLightboxImg" src="" alt="" style="max-width: 100%; max-height: 100%; object-fit: contain;">
+      
+          <img id="fbLightboxImg" src="" alt=""
+               style="display:block; width:auto; height:auto; max-width:100%; max-height:min(80vh, 750px); object-fit:contain;">
+      
 
       <button type="button" onclick="cambiarFoto(1)" style="position: absolute; right: 15px; top: 50%; transform: translateY(-50%); background: rgba(0, 0, 0, 0.7); border: none; color: #fff; font-size: 1.2rem; width: 40px; height: 40px; border-radius: 50%; cursor: pointer; z-index: 10000000; outline: none; display: flex; align-items: center; justify-content: center;">
         <i class="fa fa-chevron-right"></i>

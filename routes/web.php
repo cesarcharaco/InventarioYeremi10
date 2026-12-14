@@ -167,6 +167,8 @@ Route::middleware(['auth'])->group(function () {
     Route::resource('clientes', ClienteController::class)->except(['create', 'store']);
 
     // --- GESTIÓN DE CAJA ---
+    Route::get('/cajas/seleccionar', [CajaController::class, 'seleccionar'])->name('cajas.seleccionar');
+    Route::post('/cajas/seleccionar', [CajaController::class, 'entrarCaja'])->name('cajas.entrar');
     Route::resource('cajas', CajaController::class)->only(['create', 'store', 'edit', 'update']);
     Route::get('cajas/historial', [CajaController::class, 'index'])->name('cajas.index'); 
     
