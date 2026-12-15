@@ -68,7 +68,7 @@
                     <p style="color:var(--muted); margin-bottom:25px;">{{ $insumo->descripcion }}</p>
                 @endif
 
-                <a href="https://wa.me/580000000000?text={{ urlencode('Hola, me interesa el producto: ' . $insumo->producto . ' (SKU ' . $insumo->serial . ')') }}"
+                <a href="https://wa.me/584140863107?text={{ urlencode('Hola, me interesa el producto: ' . $insumo->producto . ' (SKU ' . $insumo->serial . ')') }}"
                    target="_blank" class="btn btn-primary btn-block" style="margin-bottom:10px;">
                     <i class="fab fa-whatsapp"></i> Cotizar por WhatsApp
                 </a>
