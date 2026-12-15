@@ -5,14 +5,6 @@
 @section('content')
 @include('landing.partials.carrusel', ['slides' => $slides])
 
-<section style="background:#161A20; padding: 28px 0 32px; border-top: 3px solid var(--amber);">
-    <div class="container">
-        <form action="{{ route('landing.catalogo') }}" method="GET" class="search-bar" style="margin: 0 auto; max-width: 640px;">
-            <input type="text" name="q" placeholder="Busca por producto, marca o serial...">
-            <button type="submit"><i class="fas fa-search"></i></button>
-        </form>
-    </div>
-</section>
 @if($slides->isEmpty())
     <section class="hero">
         <div class="container">
