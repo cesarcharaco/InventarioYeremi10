@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Insumos;
 use App\Models\Categoria;
 use Illuminate\Http\Request;
+use App\Models\LandingCarousel;
 
 class LandingController extends Controller
 {
@@ -23,6 +24,13 @@ class LandingController extends Controller
 
     public function index()
     {
+        $slides = LandingCarousel::with(['insumo.fotos', 'foto'])
+            ->where('activo', true)
+            ->whereHas('insumo', fn ($q) => $q->where('estado', 'En Venta'))
+            ->orderBy('orden')
+            ->take(10)
+            ->get();
+
         $destacados = $this->baseQuery()
             ->whereHas('fotos')
             ->latest('id')
@@ -33,7 +41,7 @@ class LandingController extends Controller
             ->orderBy('categoria')
             ->get();
 
-        return view('landing.index', compact('destacados', 'categorias'));
+        return view('landing.index', compact('slides', 'destacados', 'categorias'));
     }
 
     public function catalogo(Request $request)

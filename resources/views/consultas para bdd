@@ -37,6 +37,26 @@ ALTER TABLE `credito_intereses`
 
 
 
+CREATE TABLE `landing_carousel` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `insumo_id` BIGINT UNSIGNED NOT NULL,
+  `foto_id` BIGINT UNSIGNED DEFAULT NULL,
+  `titulo` VARCHAR(255) DEFAULT NULL,
+  `subtitulo` VARCHAR(255) DEFAULT NULL,
+  `orden` INT NOT NULL DEFAULT 0,
+  `activo` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `landing_carousel_insumo_unique` (`insumo_id`),
+  KEY `landing_carousel_foto_index` (`foto_id`),
+  CONSTRAINT `landing_carousel_insumo_fk`
+    FOREIGN KEY (`insumo_id`) REFERENCES `insumos` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `landing_carousel_foto_fk`
+    FOREIGN KEY (`foto_id`) REFERENCES `insumo_fotos` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
 
 
 

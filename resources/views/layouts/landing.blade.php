@@ -45,11 +45,14 @@
         }
         .nav {
             display: flex; align-items: center; justify-content: space-between;
-            height: 70px; gap: 20px;
+            height: 65px; gap: 20px;
         }
-        .brand { font-size: 1.35rem; font-weight: 800; letter-spacing: 1px; color: var(--on-dark); }
-        .brand span { color: var(--red); }
-        .brand small { display: block; font-size: 0.6rem; color: var(--amber); letter-spacing: 2px; font-weight: 700; }
+        .brand { display: flex; align-items: center; }
+        .brand-logo {
+            width: 320px;          /* proporción 5:1, alto aprox. 46px */
+            height: auto;
+            display: block;
+        }
         .nav-links { display: flex; gap: 25px; align-items: center; }
         .nav-links a { color: var(--on-dark-muted); font-weight: 600; font-size: 0.95rem; transition: color .2s; }
         .nav-links a:hover, .nav-links a.active { color: var(--on-dark); }
@@ -188,32 +191,35 @@
             .card-media { height: 150px; }
             .hero { padding: 55px 0 45px; }
             .footer-grid { grid-template-columns: 1fr; gap: 25px; }
+            .brand-logo { width: 170px; }
         }
         @media (max-width: 480px) {
             .grid { grid-template-columns: 1fr 1fr; gap: 10px; }
             .card-body { padding: 12px; }
             .card-title { font-size: 0.9rem; }
             .search-bar input { padding: 14px; font-size: 16px; }
+            .brand-logo { width: 140px; }
         }
     </style>
 </head>
 <body>
 
-<header class="site-header">
-    <div class="container nav">
-        <a href="{{ route('landing') }}" class="brand">
-            YERMOTORS<span>.</span>
-            <small>RESPUESTOS C.A.</small>
-        </a>
-        <nav class="nav-links">
-            <a href="{{ route('landing') }}" class="{{ request()->routeIs('landing') ? 'active' : '' }}">Inicio</a>
-            <a href="{{ route('landing.catalogo') }}" class="{{ request()->routeIs('landing.catalogo') ? 'active' : '' }}">Catálogo</a>
-            <a href="#contacto">Contacto</a>
-            <a href="{{ route('login') }}" class="nav-cta">Iniciar sesión</a>
-        </nav>
-        <button class="menu-toggle"><i class="fas fa-bars"></i></button>
-    </div>
-</header>
+	<header class="site-header">
+	    <div class="container nav">
+	        <a href="{{ route('landing') }}" class="brand">
+	            <img src="{{ asset('images/logo_reporte22.png') }}"
+	                 alt="YERMOTORS RESPUESTOS C.A."
+	                 class="brand-logo" title="YERMOTORS RESPUESTOS C.A.">
+	        </a>
+	        <nav class="nav-links">
+	            <a href="{{ route('landing') }}" class="{{ request()->routeIs('landing') ? 'active' : '' }}">Inicio</a>
+	            <a href="{{ route('landing.catalogo') }}" class="{{ request()->routeIs('landing.catalogo') ? 'active' : '' }}">Catálogo</a>
+	            <a href="#contacto">Contacto</a>
+	            <a href="{{ route('login') }}" class="nav-cta">Iniciar sesión</a>
+	        </nav>
+	        <button class="menu-toggle"><i class="fas fa-bars"></i></button>
+	    </div>
+	</header>
 
 @yield('content')
 
@@ -232,8 +238,8 @@
             </div>
             <div>
                 <h4>Contacto</h4>
-                <p><i class="fas fa-phone mr-1"></i> +58 000-0000000</p>
-                <p><i class="fas fa-envelope mr-1"></i> ventas@yermotors.com</p>
+                <p><i class="fas fa-phone mr-1"></i> +58 414-086 31 07</p>
+                <p><i class="fas fa-envelope mr-1"></i> repuestosyermotorsca@gmail.com</p>
             </div>
         </div>
         <div class="footer-bottom">

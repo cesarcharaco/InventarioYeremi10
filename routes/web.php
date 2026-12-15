@@ -28,6 +28,7 @@ use App\Http\Controllers\CorrelativoController;
 use App\Http\Controllers\PromocionReglaController;
 use App\Http\Controllers\AuditoriaSistemaController;
 use App\Http\Controllers\LandingController;
+use App\Http\Controllers\LandingCarouselController;
 
 Route::get('/portal', [LandingController::class, 'index'])->name('landing');
 Route::get('/catalogo', [LandingController::class, 'catalogo'])->name('landing.catalogo');
@@ -52,6 +53,17 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/', [ConfigOfertaController::class, 'index'])->name('config-ofertas.index');
         Route::post('/store', [ConfigOfertaController::class, 'store'])->name('config-ofertas.store');
         Route::patch('/{id}/desactivar', [ConfigOfertaController::class, 'desactivar'])->name('config-ofertas.desactivar');
+    });
+
+    //CARRUSEL
+    Route::prefix('admin/landing')->middleware('admin')->group(function () {
+    Route::get('/carrusel', [LandingCarouselController::class, 'index'])->name('landing.carrusel.index');
+    Route::get('/carrusel/buscar', [LandingCarouselController::class, 'buscar'])->name('landing.carrusel.buscar');
+    Route::get('/carrusel/insumo/{insumo}', [LandingCarouselController::class, 'insumo'])->name('landing.carrusel.insumo');
+    Route::post('/carrusel', [LandingCarouselController::class, 'store'])->name('landing.carrusel.store');
+    Route::delete('/carrusel/{slide}', [LandingCarouselController::class, 'destroy'])->name('landing.carrusel.destroy');
+    Route::patch('/carrusel/{slide}/toggle', [LandingCarouselController::class, 'toggle'])->name('landing.carrusel.toggle');
+    Route::post('/carrusel/reordenar', [LandingCarouselController::class, 'reordenar'])->name('landing.carrusel.reordenar');
     });
     Route::get('/debug-bcv', function () {
         try {

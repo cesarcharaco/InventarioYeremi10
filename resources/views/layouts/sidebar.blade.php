@@ -40,7 +40,7 @@
                         <i class="nav-icon fas fa-box"></i>
                         <p>SAYER <i class="right fas fa-angle-left"></i></p>
                     </a>
-                    
+
                     <ul class="nav nav-treeview">
                         <li class="nav-item">
                             <a href="{{ route('insumos.index') }}" class="nav-link {{ Request::is('insumos') ? 'active' : '' }}">
@@ -64,6 +64,15 @@
                                 <p>Impresión de Etiquetas</p>
                             </a>
                         </li>
+                        {{-- NUEVO ENLACE: Portada de la Tienda (Carrusel) - Solo admin --}}
+                        @if(auth()->user()->esAdmin())
+                        <li class="nav-item">
+                            <a href="{{ route('landing.carrusel.index') }}" class="nav-link {{ Request::routeIs('landing.carrusel.*') ? 'active' : '' }}">
+                                <i class="fas fa-images nav-icon text-warning"></i>
+                                <p>Portada de la Tienda</p>
+                            </a>
+                        </li>
+                        @endif
                         {{-- Solo perfiles autorizados para ver costos --}}
                         @can('gestion-costos')
                         <li class="nav-item">

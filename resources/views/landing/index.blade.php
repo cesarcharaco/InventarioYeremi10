@@ -3,16 +3,28 @@
 @section('title', 'YERMOTORS RESPUESTOS C.A. - Repuestos Automotrices')
 
 @section('content')
-<section class="hero">
+@include('landing.partials.carrusel', ['slides' => $slides])
+
+<section style="background:#161A20; padding: 28px 0 32px; border-top: 3px solid var(--amber);">
     <div class="container">
-        <h1>Repuestos que <span>mantienen tu motor</span> en marcha</h1>
-        <p>Encuentra piezas y accesorios originales para tu vehículo. Calidad garantizada y disponibilidad inmediata.</p>
-        <form action="{{ route('landing.catalogo') }}" method="GET" class="search-bar">
+        <form action="{{ route('landing.catalogo') }}" method="GET" class="search-bar" style="margin: 0 auto; max-width: 640px;">
             <input type="text" name="q" placeholder="Busca por producto, marca o serial...">
             <button type="submit"><i class="fas fa-search"></i></button>
         </form>
     </div>
 </section>
+@if($slides->isEmpty())
+    <section class="hero">
+        <div class="container">
+            <h1>Repuestos que <span>mantienen tu motor</span> en marcha</h1>
+            <p>Encuentra piezas y accesorios originales para tu vehículo.</p>
+            <form action="{{ route('landing.catalogo') }}" method="GET" class="search-bar">
+                <input type="text" name="q" placeholder="Busca por producto, marca o serial...">
+                <button type="submit"><i class="fas fa-search"></i></button>
+            </form>
+        </div>
+    </section>
+@endif
 
 <section class="section">
     <div class="container">
