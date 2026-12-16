@@ -93,6 +93,8 @@ Route::middleware(['auth'])->group(function () {
         Route::get('data', [InsumosController::class, 'getInsumosData'])->name('insumos.data');
         Route::get('precios', [InsumosController::class, 'precios'])->name('insumos.precios');
         Route::post('actualizar-costo', [InsumosController::class, 'actualizarCosto'])->name('insumos.actualizarCosto');
+        Route::post('{id}/ajuste-precio', [InsumosController::class, 'guardarAjuste'])->whereNumber('id')->name('insumos.ajuste.store');
+        Route::delete('{id}/ajuste-precio', [InsumosController::class, 'quitarAjuste'])->whereNumber('id')->name('insumos.ajuste.destroy');
         Route::post('destroy-manual', [InsumosController::class, 'destroy'])->name('insumos.destroy_manual');
         Route::get('/local/{id}', [InsumosController::class, 'listarPorLocal'])->name('inventario.local');
         Route::get('/verificar-descripcion', [InsumosController::class, 'verificarDescripcion'])->name('insumos.verificar_descripcion');

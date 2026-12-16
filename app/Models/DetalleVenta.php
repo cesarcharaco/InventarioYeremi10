@@ -14,10 +14,11 @@ class DetalleVenta extends Model
         'id_insumo',
         'cantidad',
         'precio_unitario',
+        'precio_base_usd',
         'subtotal',
         'promocion_regla_id',
-        'precio_unitario',
-        'porcentaje_descuento_aplicado'
+        'porcentaje_descuento_aplicado',
+        'ajuste_precio_id',
     ];
 
     // Relación con la venta cabecera
@@ -32,8 +33,14 @@ class DetalleVenta extends Model
         return $this->belongsTo(Insumos::class, 'id_insumo');
     }
 
-    public function promocionRegla()
+    public function promocionRegla(): BelongsTo
     {
         return $this->belongsTo(PromocionRegla::class, 'promocion_regla_id');
+    }
+
+    // Ajuste de precio que estaba vigente al momento de la venta
+    public function ajustePrecio(): BelongsTo
+    {
+        return $this->belongsTo(InsumoAjustePrecio::class, 'ajuste_precio_id');
     }
 }

@@ -37,6 +37,7 @@ ALTER TABLE `credito_intereses`
 
 
 
+
 CREATE TABLE `landing_carousel` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `insumo_id` BIGINT UNSIGNED NOT NULL,
@@ -111,3 +112,54 @@ WHERE estado = 'anticipo' AND saldo_pendiente <> 0;
 -- 7. Anticipos vacíos pasan a 'pagado' (esperado: 1 fila, el crédito 1044)
 UPDATE creditos SET estado = 'pagado'
 WHERE estado = 'anticipo' AND COALESCE(saldo_a_favor, 0) <= 0;
+
+------------------------------------------------------------------------------------------
+CREATE TABLE `insumo_ajustes_precio` (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `insumo_id` bigint(20) UNSIGNED NOT NULL,
+  `tipo` enum('porcentaje','monto','precio_final') NOT NULL,
+  `valor` decimal(12,2) NOT NULL,
+  `activo` tinyint(1) NOT NULL DEFAULT 1,
+  `motivo` varchar(191) DEFAULT NULL,
+  `id_user` bigint(20) UNSIGNED DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `insumo_ajustes_precio_insumo_id_activo_index` (`insumo_id`,`activo`),
+  KEY `insumo_ajustes_precio_id_user_foreign` (`id_user`),
+  CONSTRAINT `insumo_ajustes_precio_insumo_id_foreign`
+    FOREIGN KEY (`insumo_id`) REFERENCES `insumos` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `insumo_ajustes_precio_id_user_foreign`
+    FOREIGN KEY (`id_user`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+
+ALTER TABLE `detalle_ventas`
+  ADD COLUMN `precio_base_usd` decimal(15,2) DEFAULT NULL AFTER `precio_unitario`,
+  ADD COLUMN `ajuste_precio_id` bigint(20) UNSIGNED DEFAULT NULL AFTER `precio_base_usd`,
+  ADD KEY `detalle_ventas_ajuste_precio_id_foreign` (`ajuste_precio_id`),
+  ADD CONSTRAINT `detalle_ventas_ajuste_precio_id_foreign`
+    FOREIGN KEY (`ajuste_precio_id`) REFERENCES `insumo_ajustes_precio` (`id`) ON DELETE SET NULL;
+
+UPDATE detalle_ventas
+SET precio_base_usd = ROUND(
+    CASE
+        WHEN COALESCE(porcentaje_descuento_aplicado, 0) > 0
+         AND porcentaje_descuento_aplicado < 100
+        THEN precio_unitario / (1 - porcentaje_descuento_aplicado / 100)
+        ELSE precio_unitario
+    END, 2)
+WHERE precio_base_usd IS NULL;
+
+
+SELECT COUNT(*) AS faltantes
+FROM detalle_ventas
+WHERE precio_base_usd IS NULL;
+debe dar 0
+
+SELECT COUNT(*) AS inconsistentes
+FROM detalle_ventas
+WHERE precio_base_usd > precio_unitario
+  AND COALESCE(porcentaje_descuento_aplicado, 0) = 0;
+  debe dar 0

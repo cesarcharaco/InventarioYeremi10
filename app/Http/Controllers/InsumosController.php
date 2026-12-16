@@ -9,6 +9,7 @@ use App\Models\Local;
 use App\Models\Categoria;
 use App\Models\ModeloVenta;
 use App\Models\Gerencias;
+use App\Models\InsumoAjustePrecio;
 use Illuminate\Http\Request;
 use App\Http\Requests\InsumosRequest;
 use App\Http\Requests\InsumosUpdateRequest;
@@ -22,6 +23,8 @@ use App\Notifications\StockBajoNotification;
 use App\Models\User;
 use Picqer\Barcode\BarcodeGeneratorPNG;
 use Barryvdh\DomPDF\Facade\Pdf;
+use App\Services\PrecioService;
+use Illuminate\Support\Facades\Auth;
 
 class InsumosController extends Controller
 {
@@ -58,29 +61,46 @@ class InsumosController extends Controller
     public function precios()
     {
         Gate::authorize('ver-costos');
-            $insumos = DB::table('insumos')
-        ->join('categorias', 'insumos.categoria_id', '=', 'categorias.id')
-        ->join('modelos_venta', 'insumos.modelo_venta_id', '=', 'modelos_venta.id')
-        ->select(
-            'insumos.id', // Aseguramos el ID del insumo
-            'insumos.producto',
-            'insumos.serial',
-            'insumos.costo',
-            'insumos.descripcion',
-            'insumos.precio_venta_usd',
-            'insumos.precio_venta_bs',
-            'insumos.precio_venta_usdt',
-            'categorias.categoria as nombre_categoria',
-            'modelos_venta.modelo as nombre_modelo',
-            'modelos_venta.tasa_bcv',
-            'modelos_venta.tasa_binance', // Añadido
-            'modelos_venta.factor_bcv',
-            'modelos_venta.factor_usdt',
-            'modelos_venta.porcentaje_extra'
-        )
-        ->get();
 
-    return view('inventario.insumos.precios', compact('insumos'));
+        $insumos = DB::table('insumos')
+            ->join('categorias', 'insumos.categoria_id', '=', 'categorias.id')
+            ->join('modelos_venta', 'insumos.modelo_venta_id', '=', 'modelos_venta.id')
+            ->leftJoin('insumo_ajustes_precio as ap', function ($join) {
+                $join->on('ap.insumo_id', '=', 'insumos.id')
+                     ->where('ap.activo', 1)
+                     ->whereRaw('ap.id = (SELECT MAX(x.id) FROM insumo_ajustes_precio x WHERE x.insumo_id = insumos.id AND x.activo = 1)');
+            })
+            ->select(
+                'insumos.id',
+                'insumos.producto',
+                'insumos.serial',
+                'insumos.costo',
+                'insumos.descripcion',
+                'insumos.precio_venta_usd',
+                'insumos.precio_venta_bs',
+                'insumos.precio_venta_usdt',
+                'categorias.categoria as nombre_categoria',
+                'modelos_venta.modelo as nombre_modelo',
+                'modelos_venta.tasa_bcv',
+                'modelos_venta.tasa_binance',
+                'modelos_venta.factor_bcv',
+                'modelos_venta.factor_usdt',
+                'modelos_venta.porcentaje_extra',
+                'ap.id as ajuste_id',
+                'ap.tipo as ajuste_tipo',
+                'ap.valor as ajuste_valor'
+            )
+            ->get()
+            ->map(function ($i) {
+                $i->precio_lista_usd = PrecioService::lista(
+                    (float) $i->precio_venta_usd,
+                    $i->ajuste_tipo,
+                    $i->ajuste_valor
+                );
+                return $i;
+            });
+
+        return view('inventario.insumos.precios', compact('insumos'));
     }
 
 
@@ -1217,5 +1237,44 @@ class InsumosController extends Controller
             'existencias_locales' => $existenciasLocales,
             'historial' => $historial
         ]);
+    }
+
+    public function guardarAjuste(Request $request, $id)
+    {
+        Gate::authorize('editar-datos-maestros');
+        $request->validate([
+            'tipo'   => 'required|in:porcentaje,monto,precio_final',
+            'valor'  => 'required|numeric|min:0',
+            'motivo' => 'nullable|string|max:255',
+        ]);
+
+        $insumo = Insumos::findOrFail($id);
+
+        if ($request->tipo === 'precio_final' && $request->valor < $insumo->precio_venta_usd) {
+            return response()->json(['success' => false, 'message' => 'El precio final no puede ser menor al precio base.'], 422);
+        }
+
+        DB::transaction(function () use ($request, $id) {
+            InsumoAjustePrecio::where('insumo_id', $id)->where('activo', 1)->update(['activo' => 0]);
+            InsumoAjustePrecio::create([
+                'insumo_id' => $id,
+                'tipo'      => $request->tipo,
+                'valor'     => $request->valor,
+                'motivo'    => $request->motivo,
+                'id_user'   => Auth::id(),
+            ]);
+        });
+
+        return response()->json([
+            'success' => true,
+            'precio_lista' => PrecioService::lista((float) $insumo->precio_venta_usd, $request->tipo, $request->valor),
+        ]);
+    }
+
+    public function quitarAjuste($id)
+    {
+        Gate::authorize('editar-datos-maestros');
+        InsumoAjustePrecio::where('insumo_id', $id)->where('activo', 1)->update(['activo' => 0]);
+        return response()->json(['success' => true]);
     }
 }

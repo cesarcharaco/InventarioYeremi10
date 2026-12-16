@@ -38,6 +38,25 @@
     </div>
 </section>
 
+@if($promociones->count())
+<section class="section promo-section">
+    <div class="container">
+        <h2 class="section-title"><span>Promociones</span> vigentes</h2>
+        <p class="section-sub">Descuentos activos por tiempo limitado. Cada oferta indica el local donde aplica.</p>
+
+        <div class="grid">
+            @foreach($promociones as $producto)
+                @include('landing.partials.card', ['producto' => $producto])
+            @endforeach
+        </div>
+
+        <div style="text-align:center; margin-top:40px;">
+            <a href="{{ route('landing.catalogo') }}" class="btn btn-primary">Ver todo el catálogo</a>
+        </div>
+    </div>
+</section>
+@endif
+
 @if($categorias->count())
 <section class="section" style="padding-top:0;">
     <div class="container">

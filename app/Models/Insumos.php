@@ -6,6 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+
 class Insumos extends Model
 {
     protected $table = 'insumos';
@@ -88,5 +90,17 @@ class Insumos extends Model
     public function fotos() { 
 
         return $this->hasMany(InsumoFoto::class, 'insumo_id'); 
+    }
+
+    public function ajusteVigente()
+    {
+        return $this->hasOne(InsumoAjustePrecio::class, 'insumo_id')
+            ->where('activo', 1)
+            ->latestOfMany();
+    }
+
+    public function ajustes()
+    {
+        return $this->hasMany(InsumoAjustePrecio::class, 'insumo_id')->latest();
     }
 }

@@ -461,6 +461,9 @@ public function create()
 
             $gerentes = User::whereIn('role', ['admin', 'encargado', 'almacenista'])->get();
 
+            // [AJUSTE PRECIO] Fecha para validar vigencia de promociones
+            $hoy = Carbon::today();
+
             foreach ($request->articulos as $item) {
                 $insumoBase = Insumos::find($item['id_insumo']);
                 $existencia = InsumosC::where('id_insumo', $item['id_insumo'])
@@ -473,13 +476,58 @@ public function create()
                     throw new \Exception("Stock insuficiente o inválido para: " . $nombreProducto);
                 }
 
+                // [AJUSTE PRECIO] Validación del precio en el servidor
+                if (!$insumoBase) {
+                    throw new \Exception('Producto desconocido en el carrito.');
+                }
+
+                $ajusteVigente = $insumoBase->ajusteVigente;
+                $precioLista   = PrecioService::lista(
+                    (float) $insumoBase->precio_venta_usd,
+                    optional($ajusteVigente)->tipo,
+                    optional($ajusteVigente)->valor
+                );
+
+                $pctPromo = 0.0;
+                if (!empty($item['promocion_regla_id'])) {
+                    $promo = PromocionRegla::where('id', $item['promocion_regla_id'])
+                        ->where('local_id', $local->id)
+                        ->where('activo', 1)
+                        ->whereDate('fecha_inicio', '<=', $hoy)
+                        ->whereDate('fecha_fin', '>=', $hoy)
+                        ->where(function ($q) use ($insumoBase) {
+                            $q->where(function ($s) use ($insumoBase) {
+                                $s->where('alcance', 'insumo')
+                                  ->where('referencia_id', $insumoBase->id);
+                            })->orWhere(function ($s) use ($insumoBase) {
+                                $s->where('alcance', 'categoria')
+                                  ->where('referencia_id', $insumoBase->categoria_id);
+                            });
+                        })
+                        ->first();
+
+                    if (!$promo) {
+                        throw new \Exception("La promoción de {$insumoBase->producto} ya no está vigente. Vuelva a agregar el producto al carrito.");
+                    }
+                    $pctPromo = (float) $promo->porcentaje_descuento;
+                }
+
+                $precioEsperado = round($precioLista * (1 - $pctPromo / 100), 2);
+
+                if (abs($precioEsperado - (float) $item['precio_unitario']) > 0.01) {
+                    throw new \Exception("El precio de {$insumoBase->producto} cambió. Vuelva a agregarlo al carrito.");
+                }
+
                 $venta->detalles()->create([
                     'id_insumo'                     => $item['id_insumo'],
                     'cantidad'                      => $item['cantidad'],
                     'precio_unitario'               => $item['precio_unitario'],
+                    // [AJUSTE PRECIO] Trazabilidad del precio base y del ajuste aplicado
+                    'precio_base_usd'               => $insumoBase->precio_venta_usd,
+                    'ajuste_precio_id'              => optional($ajusteVigente)->id,
                     'subtotal'                      => round($item['cantidad'] * $item['precio_unitario'], 2),
                     'promocion_regla_id'            => !empty($item['promocion_regla_id']) ? $item['promocion_regla_id'] : null,
-                    'porcentaje_descuento_aplicado' => $item['porcentaje_descuento_aplicado'] ?? 0,
+                    'porcentaje_descuento_aplicado' => $pctPromo,
                 ]);
 
                 $existencia->decrement('cantidad', $item['cantidad']);
@@ -918,6 +966,7 @@ public function create()
         $term  = trim((string) $request->get('q', ''));
         $words = preg_split('/\s+/', $term, -1, PREG_SPLIT_NO_EMPTY);
         $hoy   = Carbon::today();
+        $tasa  = (float) bcv_rate('USD');
 
         $query = Insumos::with(['existencias' => function ($q) use ($local) {
                 $q->where('id_local', $local->id);
@@ -937,6 +986,11 @@ public function create()
                          });
                      });
             })
+            ->leftJoin('insumo_ajustes_precio as ap', function ($join) {
+                $join->on('ap.insumo_id', '=', 'insumos.id')
+                     ->where('ap.activo', 1)
+                     ->whereRaw('ap.id = (SELECT MAX(x.id) FROM insumo_ajustes_precio x WHERE x.insumo_id = insumos.id AND x.activo = 1)');
+            })
             ->whereHas('existencias', function ($q) use ($local) {
                 $q->where('id_local', $local->id)->where('cantidad', '>', 0);
             })
@@ -945,7 +999,9 @@ public function create()
                 'pr.id as promocion_regla_id',
                 DB::raw('COALESCE(pr.porcentaje_descuento, 0) as porcentaje_descuento'),
                 DB::raw('CASE WHEN pr.id IS NOT NULL THEN 1 ELSE 0 END as en_oferta'),
-                DB::raw('CASE WHEN pr.id IS NOT NULL THEN insumos.precio_venta_usd - (insumos.precio_venta_usd * pr.porcentaje_descuento / 100) ELSE insumos.precio_venta_usd END as precio_oferta')
+                'ap.id as ajuste_precio_id',
+                'ap.tipo as ajuste_tipo',
+                'ap.valor as ajuste_valor'
             );
 
         foreach ($words as $w) {
@@ -967,20 +1023,30 @@ public function create()
             ->get()
             ->unique('id')
             ->values()
-            ->map(function ($p) {
+            ->map(function ($p) use ($tasa) {
                 $stock = optional($p->existencias->first())->cantidad ?? 0;
+
+                $base  = (float) $p->precio_venta_usd;
+                $lista = PrecioService::lista($base, $p->ajuste_tipo, $p->ajuste_valor);
+                $pct   = (float) $p->porcentaje_descuento;
+                $final = $p->en_oferta
+                    ? round($lista * (1 - $pct / 100), 2)
+                    : $lista;
+
                 return [
                     'id'                   => (string) $p->id,
                     'text'                 => $p->producto,
                     'producto'             => $p->producto,
                     'descripcion'          => $p->descripcion,
                     'serial'               => $p->serial,
-                    'bcv'                  => (float) $p->precio_venta_usd,
-                    'bs'                   => (float) $p->precio_venta_bs,
+                    'bcv'                  => $lista,
+                    'bs'                   => $tasa > 0 ? round($lista * $tasa, 2) : (float) $p->precio_venta_bs,
+                    'precio_base_usd'      => $base,
+                    'ajuste_precio_id'     => $p->ajuste_precio_id,
                     'stock'                => (int) $stock,
                     'en_oferta'            => (int) $p->en_oferta,
-                    'precio_oferta'        => (float) $p->precio_oferta,
-                    'porcentaje_descuento' => (float) $p->porcentaje_descuento,
+                    'precio_oferta'        => $final,
+                    'porcentaje_descuento' => $pct,
                     'promocion_regla_id'   => $p->promocion_regla_id,
                 ];
             });

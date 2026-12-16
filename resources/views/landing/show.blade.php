@@ -4,6 +4,19 @@
 @section('meta_description', Str::limit($insumo->descripcion, 150))
 
 @section('content')
+@php
+    $promos   = $insumo->promos ?? collect();
+    $enOferta = $promos->isNotEmpty();
+
+    $precioLista   = $insumo->precio_lista_usd ?? $insumo->precio_venta_usd;
+    $precioListaBs = $insumo->precio_lista_bs ?? $insumo->precio_venta_bs;
+
+    if ($enOferta) {
+        $mismoPct     = $promos->pluck('pct')->unique()->count() === 1;
+        $textoLocales = $promos->map(fn ($x) => $mismoPct ? $x['local'] : $x['local'] . ' (-' . (float) $x['pct'] . '%)')->implode(', ');
+        $hasta        = optional($promos->first()['hasta'])->format('d/m/Y');
+    }
+@endphp
 <section class="section" style="padding-top:50px;">
     <div class="container">
         <a href="{{ url()->previous() }}" style="color:var(--muted); font-size:0.9rem;">
@@ -46,9 +59,37 @@
                 <p style="color:var(--muted); font-size:0.9rem;">SKU: {{ $insumo->serial }}</p>
 
                 <div style="margin:22px 0; padding:20px; background:var(--surface); border:1px solid var(--border); border-radius:12px;">
-                    <span style="display:block; font-size:2rem; font-weight:800; color:var(--text);">${{ number_format($insumo->precio_venta_usd, 2) }}</span>
-                    @if($insumo->precio_venta_bs)
-                        <span style="color:var(--muted); font-size:0.95rem;">Bs. {{ number_format($insumo->precio_venta_bs, 2) }}</span>
+                    @if($enOferta)
+                        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                            <span style="background:var(--red); color:#fff; font-size:0.72rem; font-weight:800; letter-spacing:1px; padding:4px 10px; border-radius:4px;">
+                                <i class="fas fa-tags"></i> PROMOCIÓN
+                            </span>
+                            <span style="background:var(--red); color:#fff; font-size:0.85rem; font-weight:800; padding:4px 10px; border-radius:999px;">
+                                -{{ (float) $insumo->promo_pct }}%
+                            </span>
+                        </div>
+
+                        <span style="display:block; color:var(--muted); text-decoration:line-through; font-size:1.05rem;">
+                            ${{ number_format($precioLista, 2) }}
+                        </span>
+                        <span style="display:block; font-size:2rem; font-weight:800; color:var(--red);">
+                            {{ !$mismoPct ? 'Desde ' : '' }}${{ number_format($insumo->precio_oferta_usd, 2) }}
+                        </span>
+                        @if($insumo->precio_oferta_bs)
+                            <span style="color:var(--muted); font-size:0.95rem;">Bs. {{ number_format($insumo->precio_oferta_bs, 2) }}</span>
+                        @endif
+
+                        <div style="margin-top:14px; font-size:0.85rem; color:var(--muted); font-weight:600;">
+                            <i class="fas fa-store" style="color:var(--amber-text);"></i> Aplica en: {{ $textoLocales }}
+                        </div>
+                        @if($hasta)
+                            <div style="margin-top:4px; font-size:0.8rem; color:var(--muted);">Válida hasta {{ $hasta }}</div>
+                        @endif
+                    @else
+                        <span style="display:block; font-size:2rem; font-weight:800; color:var(--text);">${{ number_format($precioLista, 2) }}</span>
+                        @if($precioListaBs)
+                            <span style="color:var(--muted); font-size:0.95rem;">Bs. {{ number_format($precioListaBs, 2) }}</span>
+                        @endif
                     @endif
                 </div>
 
@@ -68,7 +109,7 @@
                     <p style="color:var(--muted); margin-bottom:25px;">{{ $insumo->descripcion }}</p>
                 @endif
 
-                <a href="https://wa.me/584140863107?text={{ urlencode('Hola, me interesa el producto: ' . $insumo->producto . ' (SKU ' . $insumo->serial . ')') }}"
+                <a href="https://wa.me/584140863107?text={{ urlencode('Hola, me interesa el producto: ' . $insumo->producto .' : '.$insumo->descripcion. ' (SKU ' . $insumo->serial . ')') }}"
                    target="_blank" class="btn btn-primary btn-block" style="margin-bottom:10px;">
                     <i class="fab fa-whatsapp"></i> Cotizar por WhatsApp
                 </a>
