@@ -208,7 +208,7 @@
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline-danger mr-auto d-none" id="btnQuitarAjuste">
-              <i class="fa fa-trash"></i> Quitar ajuste
+              <i class="fa fa-trash"></i> Quitar Ajuste
             </button>
             <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancelar</button>
             <button type="submit" class="btn btn-primary" id="btnGuardarAjuste">
