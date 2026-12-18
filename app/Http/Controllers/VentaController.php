@@ -8,6 +8,7 @@ use App\Models\ModeloVenta;
 use App\Models\Categoria;
 use App\Models\Credito;
 use App\Services\CreditoService;
+use App\Services\PrecioService;
 use App\Models\Insumos;
 use App\Models\InsumosC;
 use App\Models\Cliente;
